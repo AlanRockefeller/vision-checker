@@ -893,7 +893,8 @@ class ServerTest(unittest.TestCase):
         finally:
             vc.run_dir = saved
         text = open(os.path.join(d, "report.md")).read()
-        self.assertIn("leaning A was A 1 of 1 times", text)          # inat_3's 0.3 / 0.3 tie left out
+        # no --split-lon: unlocated records (inat_2) still count; inat_3's 0.3 / 0.3 tie is left out
+        self.assertIn("leaning A was A 2 of 2 times; leaning B was B 1 of 1 times (ties left out)", text)
         self.assertIn("never trained on: A 1, B 2.", text)           # inat_2 counted without a location
         self.assertIn("1 scored seed is named in no specimen list", text)   # inat_1
 

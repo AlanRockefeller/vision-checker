@@ -544,7 +544,7 @@ def cmd_report(args):
         out(h)
     line("All", ref, out)
     located = [r for r in ref if r["lon"] is not None]
-    region = located
+    region = ref                    # unlocated records (all of MO's) count unless there's a split
     if args.split_lon is not None:
         west = [r for r in located if r["lon"] < args.split_lon]
         east = [r for r in located if r["lon"] >= args.split_lon]
