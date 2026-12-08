@@ -441,7 +441,7 @@ def build_rows(d, a_name, b_name, meta=None, answer=None):
             if o.get("location"):
                 row["lat"], row["lon"] = (float(x) for x in o["location"].split(","))
             on = o.get("observed_on_details") or {}
-            row.update(month=on.get("month"), year=on.get("year"), user=o["user"]["login"],
+            row.update(month=on.get("month"), year=on.get("year"), user=(o.get("user") or {}).get("login"),
                        created=(o.get("created_at") or "")[:10])
             row["text"] = " ".join([o.get("description") or ""] + [
                 f"{f['name']}: {f['value']}" for f in o.get("ofvs", [])
@@ -556,7 +556,7 @@ def cmd_report(args):
         out()
         for h in head:
             out(h)
-    users = collections.Counter(r["user"] for r in region)
+    users = collections.Counter(r["user"] for r in region if r["user"])   # unknown (MO) isn't one observer
     top2 = [u for u, _ in users.most_common(2)]
     line("Without the 2 busiest observers", [r for r in region if r["user"] not in top2], out)
     both = [u for u in users if len({r["label"] for r in region if r["user"] == u}) == 2]

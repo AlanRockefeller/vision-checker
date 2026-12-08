@@ -898,6 +898,25 @@ class ServerTest(unittest.TestCase):
         self.assertIn("never trained on: A 1, B 2.", text)           # inat_2 counted without a location
         self.assertIn("1 scored seed is named in no specimen list", text)   # inat_1
 
+    def test_report_unknown_observers_are_not_one_observer(self):
+        d = os.path.join(self.runs, "r1")
+        meta = rj(os.path.join(d, "inat_meta.json"))
+        for m in meta:
+            m["user"] = None
+        vc.save(os.path.join(d, "inat_meta.json"), meta)
+        args = type("A", (), {"run": "r1", "species": None, "split_lon": None, "focus": "west",
+                              "b_months": None, "show_text": False, "trained_to": None})
+        saved = vc.run_dir
+        vc.run_dir = lambda name: os.path.join(self.runs, name)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                vc.cmd_report(args)
+        finally:
+            vc.run_dir = saved
+        text = open(os.path.join(d, "report.md")).read()
+        self.assertNotIn("Observers with both species", text)        # was "(1)", every record
+        self.assertIn("| Without the 2 busiest observers | 2/2 (100%) | 1/2 (50%) |", text)   # none dropped
+
 
 @unittest.skipUnless(os.path.exists(os.path.join(ROOT, "runs", "pluteus-cervinus-hongoi", "inat_meta.json")),
                      "the real run folder is not here")
