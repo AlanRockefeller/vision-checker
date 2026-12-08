@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vision-checker</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='5' cy='8' r='4' fill='%230b6fb0'/%3E%3Crect x='8' y='4' width='7' height='8' fill='%23c46a00'/%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand" title="Can MycoMap Vision tell two species apart from photos?">vision-checker</span>
+    <label class="runpick">Run <select id="runpick" aria-label="run"></select></label>
+    <nav class="tabs" id="tabs" aria-label="tabs"></nav>
+    <div class="statusline" id="status" aria-live="polite"></div>
+  </header>
+  <main id="tab"></main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
