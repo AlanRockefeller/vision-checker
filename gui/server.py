@@ -54,9 +54,9 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, extra=None):
         super().__init__(message)
-        self.status, self.message = status, message
+        self.status, self.message, self.extra = status, message, extra or {}
 
 
 def now_iso():
@@ -232,6 +232,7 @@ class App:
         self.cache_root = os.path.abspath(cache_root or os.path.join(GUI, ".cache"))
         self.jobs, self.jobs_lock = {}, threading.Lock()
         self.file_lock = threading.RLock()
+        self.deleted = {}                       # (run dir, experiment) -> monotonic time of its DELETE
         self.cache_lock = threading.Lock()
         self.models_cache = None                # (expires, has_token, value)
         self.models_list = []                   # every model this token may name
@@ -743,10 +744,27 @@ class App:
                 return {**self.get_notes(name), "already": True}
             if text and not text.endswith("\n"):
                 text += "\n"
-            if not re.search(r"^## Pinned records", text, re.M):
-                text += ("\n" if text else "") + "## Pinned records\n\n"
-            write_atomic(os.path.join(d, "notes.md"), text + line + "\n")
+            m = re.search(r"^## Pinned records.*$", text, re.M)
+            if not m:
+                text += ("\n" if text else "") + "## Pinned records\n\n" + line + "\n"
+            else:   # at the end of that section: before the next # or ## heading
+                nxt = re.compile(r"^#{1,2}(?:[ \t]|$)", re.M).search(text, m.end() + 1)
+                cut = nxt.start() if nxt else len(text)
+                body, tail = text[:cut].rstrip("\n"), text[cut:]
+                text = body + ("\n\n" if len(body) <= m.end() else "\n") + line + "\n" + ("\n" + tail if tail else "")
+            write_atomic(os.path.join(d, "notes.md"), text)
             return {**self.get_notes(name), "already": False}
+
+    def append_note(self, name, body):
+        """Append a block (a lab summary) at the end of notes.md, read and written under one lock."""
+        d = self.run_path(name)
+        add = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(add, str) or not add.strip() or len(add) > 200_000:
+            raise ApiError(400, "give {\"text\": \"...\"} (at most 200000 characters)")
+        with self.file_lock:
+            old = self.get_notes(name)["text"].rstrip()
+            write_atomic(os.path.join(d, "notes.md"), (old + "\n\n" if old else "") + add.rstrip() + "\n")
+            return self.get_notes(name)
 
     def get_notes(self, name):
         path = os.path.join(self.run_path(name), "notes.md")
@@ -760,7 +778,13 @@ class App:
         text = body.get("text") if isinstance(body, dict) else None
         if not isinstance(text, str):
             raise ApiError(400, "give {\"text\": \"...\"}")
+        base = body.get("base")   # the text this edit started from; a changed file is a 409
+        if base is not None and not isinstance(base, str):
+            raise ApiError(400, "base must be the text the edit started from")
         with self.file_lock:
+            cur = self.get_notes(name)
+            if base is not None and cur["text"] != base:
+                raise ApiError(409, "notes.md changed since this edit started", cur)
             write_atomic(os.path.join(d, "notes.md"), text)
         return self.get_notes(name)
 
@@ -788,6 +812,7 @@ class App:
     # -- the edit lab
 
     def identify(self, name, fields, files):
+        started = time.monotonic()
         d = self.run_path(name)
         a_name, b_name = self.species_of(d)
         model_id = (self.run_info(d).get("model") or {}).get("id")   # a run pinned to v2 asks v2
@@ -825,7 +850,10 @@ class App:
         stored = dict(result, source_name=source_name, params=params, photos=ans.get("photos"))
         if thumb:
             stored["thumb"] = thumb
-        with self.file_lock:
+        with self.file_lock:   # an experiment deleted while this call was out stays deleted
+            if self.deleted.get((d, exp), -1) > started:
+                return dict(result, source_name=source_name, params=params, photos=ans.get("photos"),
+                            discarded=True)
             path = os.path.join(d, "experiments.json")
             ex = read_json(path, []) or []
             ex.append(stored)
@@ -904,6 +932,7 @@ class App:
             path = os.path.join(d, "experiments.json")
             ex = read_json(path, []) or []
             keep = [e for e in ex if e.get("experiment") != exp]
+            self.deleted[(d, exp)] = time.monotonic()
             if len(keep) == len(ex):
                 raise ApiError(404, f"no experiment {exp}")
             write_json(path, keep)
@@ -1104,7 +1133,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise ApiError(405, "method not allowed")
             return self.static(path)
         except ApiError as e:
-            self.send_json(e.status, {"error": e.message})
+            self.send_json(e.status, {**e.extra, "error": e.message})
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # noqa: BLE001
@@ -1232,6 +1261,12 @@ def _views_patch(h, q, run):
 def _notes_pin(h, q, run):
     h.app.run_path(run)
     return 200, h.app.pin_note(run, h.json_object())
+
+
+@route("POST", R + r"/notes/append")
+def _notes_append(h, q, run):
+    h.app.run_path(run)
+    return 200, h.app.append_note(run, h.json_object())
 
 
 @route("GET", R + r"/notes")

@@ -96,9 +96,10 @@ function observerPass(rows, f) {
 }
 
 // The n observers with the most records (ties in first-seen order, as Python's Counter).
+// Records with no observer (e.g. Mushroom Observer) are not one observer: never counted, so kept.
 export function busiest(rows, n) {
   const c = new Map();
-  for (const r of rows) c.set(r.user, (c.get(r.user) || 0) + 1);
+  for (const r of rows) if (r.user) c.set(r.user, (c.get(r.user) || 0) + 1);
   return new Set([...c].sort((a, b) => b[1] - a[1]).slice(0, n).map((x) => x[0]));
 }
 

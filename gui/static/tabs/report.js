@@ -1,7 +1,7 @@
 // Report: the interactive report.md. Every filter is in the URL; most numbers open the gallery.
 import { h, s, clear, epithet, short, leanWords, MONTHS, errorCard, labelMark, fmt2 } from "../ui.js";
 import * as F from "../filters.js";
-import { lean, isRight, score, scoreAt, bestThreshold, histogram } from "../stats.js";
+import { lean, isRight, isTie, call, score, scoreAt, bestThreshold, histogram } from "../stats.js";
 
 // The CLI's keyword lists (vision_checker.CONIFER / HARDWOOD), for highlighting the notes.
 const CONIFER = /\b(conifer\w*|pine|pinus|fir|abies|douglas|pseudotsuga|spruce|picea|hemlock|tsuga|redwood|sequoia|cedar|thuja|cypress|larch|juniper|softwood)\b/gi;
@@ -26,6 +26,8 @@ export default {
     let showAllObs = false, showText = false;
 
     const setParams = (p) => { params = p; ctx.setParams(params); draw(); };
+    // the lean threshold; absent, null (reset) or not a number is 0.5 ("more confidence")
+    const thr = () => (params.t == null || params.t === "" || Number.isNaN(Number(params.t)) ? 0.5 : Number(params.t));
     const setFilters = (f) => {
       const keep = {};
       for (const k of ["t", "bm"]) if (params[k]) keep[k] = params[k];
@@ -117,7 +119,7 @@ export default {
     // ---------------------------------------------------------- what a call is worth
     function worth(rows, n) {
       const sc = score(rows, { ci: false });
-      const t = params.t !== undefined && !Number.isNaN(Number(params.t)) ? Number(params.t) : 0.5;
+      const t = thr();
       const at = scoreAt(rows, t);
       const best = bestThreshold(rows);
       const c = (k, sc2) => sc2.calls[k];
@@ -134,7 +136,7 @@ export default {
         h("div", { class: "row" }, h("span", null, "Call ", h("span", { class: "sp-b" }, B), " only when its share is above"), slider, lbl,
           h("button", { class: "btn small", onclick: () => setParams({ ...params, t: null }) }, "reset to 50%"),
           best ? h("button", { class: "btn small", title: "the threshold with the best balanced accuracy on these same records: optimistic, not a rule to use",
-            onclick: () => setParams({ ...params, t: best.t.toFixed(3) }) }, `use the tuned one (${Math.round(100 * best.t)}%)`) : null),
+            onclick: () => setParams({ ...params, t: String(best.t) }) }, `use the tuned one (${Math.round(100 * best.t)}%)`) : null),
         h("p", { class: "small" }, `At ${Math.round(100 * t)}%: ${A} calls right `,
           n(`${c("A", at).right} of ${c("A", at).n}`, { l1: String(t + 1e-9), l0: null, tie: "0" }, null, fp), ` (${pctN(c("A", at).right, c("A", at).n)}), ${B} calls right `,
           n(`${c("B", at).right} of ${c("B", at).n}`, { l0: String(t + 1e-9), l1: null, tie: "0" }, null, fp), ` (${pctN(c("B", at).right, c("B", at).n)}); `,
@@ -152,7 +154,7 @@ export default {
       const max = Math.max(1, ...hg.A, ...hg.B);
       const bw = (W - ml - mr) / bins;
       const sc = (v) => ((H - mt - mb) / 2) * (v / max);
-      const t = params.t !== undefined ? Number(params.t) : 0.5;
+      const t = thr();
       const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `histogram of lean for ${A} above and ${B} below` });
       for (let i = 0; i < bins; i++) {
         const x = ml + i * bw, l0 = i / bins, l1 = (i + 1) / bins;
@@ -215,14 +217,15 @@ export default {
       if (bm.size) {
         const dated = rows.filter((r) => r.month);
         const seasonCall = (r) => (bm.has(r.month) ? "B" : "A");
-        const t = params.t !== undefined ? Number(params.t) : 0.5;
-        const visCall = (r) => (t === 0.5 ? (r.p_b > r.p_a ? "B" : "A") : lean(r) > t ? "B" : "A");
+        const t = thr();
+        const visCall = (r) => (t === 0.5 ? call(r) : lean(r) > t ? "B" : "A");   // a tie is no call at 50%
         const a = dated.filter((r) => r.label === "A"), b = dated.filter((r) => r.label === "B");
         const ra = a.filter((r) => seasonCall(r) === "A").length, rb = b.filter((r) => seasonCall(r) === "B").length;
         const va = a.filter((r) => visCall(r) === "A").length, vb = b.filter((r) => visCall(r) === "B").length;
-        const agree = dated.filter((r) => seasonCall(r) === visCall(r));
+        const called = dated.filter((r) => !isTie(r));   // ties are no call: neither agree nor disagree
+        const agree = called.filter((r) => seasonCall(r) === visCall(r));
         const agreeRight = agree.filter((r) => seasonCall(r) === r.label).length;
-        const dis = dated.filter((r) => seasonCall(r) !== visCall(r));
+        const dis = called.filter((r) => seasonCall(r) !== visCall(r));
         const disVis = dis.filter((r) => visCall(r) === r.label).length;
         const bal = (x, nx, y, ny) => (nx && ny ? pctN((x / nx + y / ny) / 2, 1) : "n/a");
         const tbl = h("table", { class: "table compact" },
@@ -230,7 +233,7 @@ export default {
           h("tr", null, h("td", null, "Season rule alone"), h("td", { class: "num" }, `${ra}/${a.length}`), h("td", { class: "num" }, `${rb}/${b.length}`), h("td", { class: "num" }, bal(ra, a.length, rb, b.length))),
           h("tr", null, h("td", null, `Vision${t === 0.5 ? "" : ` (threshold ${Math.round(100 * t)}%)`}`), h("td", { class: "num" }, `${va}/${a.length}`), h("td", { class: "num" }, `${vb}/${b.length}`), h("td", { class: "num" }, bal(va, a.length, vb, b.length))));
         rule = h("div", null, tbl,
-          h("p", { class: "small" }, `Where Vision and the rule agree (${agree.length} of ${dated.length} records), the call is right `,
+          h("p", { class: "small" }, `Where Vision and the rule agree (${agree.length} of ${dated.length} records${called.length < dated.length ? `; ${dated.length - called.length} ties, where Vision makes no call, left out` : ""}), the call is right `,
             h("b", null, `${agreeRight} times (${pctN(agreeRight, agree.length)})`), `. Where they disagree (${dis.length}), Vision is right ${disVis} times and the rule ${dis.length - disVis}.`),
           h("p", { class: "help" }, "The months are your choice; if you chose them by looking at this chart, the rule is tuned on these records and optimistic."));
       }
@@ -287,8 +290,9 @@ export default {
     // ---------------------------------------------------------- observers
     function observerCard(rows, n) {
       const by = new Map();
-      for (const r of rows) {
-        const u = r.user || "(unknown)";
+      const known = rows.filter((r) => r.user);   // no observer (e.g. Mushroom Observer) is not one observer
+      for (const r of known) {
+        const u = r.user;
         if (!by.has(u)) by.set(u, { u, a: 0, ar: 0, b: 0, br: 0 });
         const o = by.get(u);
         if (r.label === "A") { o.a++; if (isRight(r)) o.ar++; } else { o.b++; if (isRight(r)) o.br++; }
@@ -302,7 +306,7 @@ export default {
         return h("td", { class: "num" }, n(`${rr}/${nn}`, { user: o.u, label: lab }, `${o.u}'s ${lab === "A" ? A : B} records`));
       };
       return h("div", { class: "card" }, h("h3", null, "Observers"),
-        h("p", { class: "small" }, `${list.length} observers, ${both} with both species. `,
+        h("p", { class: "small" }, `${list.length} observers, ${both} with both species${known.length < rows.length ? ` (${rows.length - known.length} records with no observer left out)` : ""}. `,
           h("span", { class: "muted" }, "Right / records for each species. A few busy observers can carry a result: try “leave out busiest” in the filters.")),
         h("div", { class: "table-wrap" }, h("table", { class: "table compact" },
           h("tr", null, h("th", null, "observer"), h("th", { class: "num" }, "records"), h("th", { class: "num" }, `${A} right`), h("th", { class: "num" }, `${B} right`)),

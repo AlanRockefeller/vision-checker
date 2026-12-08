@@ -525,6 +525,8 @@ def cmd_report(args):
                 f"don't mix them with newer answers; `collect --rerun` replaces them.")
     named = set()                       # records some answer's specimen list names
     for f in os.listdir(os.path.join(d, "answers")):
+        if not f.endswith(".json"):     # a .tmp left by a stopped save() is half written
+            continue
         a = load(os.path.join(d, "answers", f))
         if ranked(a):
             named |= {f"{x.get('source')}_{x.get('source_id')}" for x in (a.get("specimens") or [])

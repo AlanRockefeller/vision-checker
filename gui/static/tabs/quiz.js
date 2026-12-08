@@ -21,6 +21,8 @@ const REGIONS = {
 
 let view = null;
 const sessionsByRun = new Map();   // a quiz in progress survives a tab switch
+const savedByRun = new Map();      // run -> sessions this page saved: every mount's history has them, even one whose GET raced the POST
+const withSaved = (run, list) => { for (const x of savedByRun.get(run) || []) if (!list.some((y) => y.id === x.id)) list.push(x); return list; };
 
 function settingsKey(run) { return `vc-quiz-settings:${run}`; }
 
@@ -71,10 +73,10 @@ async function mount(el, ctx) {
 async function loadSessions(v = view) {
   try {
     const list = await v.ctx.api(`/runs/${encodeURIComponent(v.ctx.run)}/quiz`);
-    v.sessions = Array.isArray(list) ? list : [];
+    v.sessions = withSaved(v.ctx.run, Array.isArray(list) ? list : []);
     v.sessionsError = null;
   } catch (e) {
-    v.sessions = v.sessions || [];
+    v.sessions = withSaved(v.ctx.run, v.sessions || []);
     v.sessionsError = e.message || String(e);
   }
 }
@@ -392,12 +394,15 @@ async function saveSession() {
     const res = await v.ctx.api(`/runs/${encodeURIComponent(s.run)}/quiz`, { method: "POST", body });
     s.saved = true; s.savedId = res && res.id;
     sessionsByRun.delete(s.run);
-    if (v.sessions && !v.sessions.some((x) => x.id === s.savedId)) v.sessions.push({ ...body, id: s.savedId });
+    if (!savedByRun.has(s.run)) savedByRun.set(s.run, []);
+    savedByRun.get(s.run).push({ ...body, id: s.savedId });
+    for (const w of new Set([v, view])) if (w && w.sessions && w.ctx.run === s.run) withSaved(s.run, w.sessions);
+    if (view && view !== v && view.ctx.run === s.run && (view.mode === "setup" || view.mode === "history")) render();
   } catch (e) {
     s.saveError = e.message || String(e);
   } finally {
     s.saving = false;
-    if (view === v) render();
+    if (view === v || (view && view.session === s)) render();   // a reopened mount shows this same session
   }
 }
 

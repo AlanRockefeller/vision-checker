@@ -119,10 +119,13 @@ export function groupSentence(g, species) {
   const noGateNote = g.noGate
     ? ` In ${g.noGate} more ${g.noGate === 1 ? "photo" : "photos"} Vision gave no fungus verdict, so those are left out.`
     : "";
+  const origNote = g.origGated   // the pair can't be compared: the original itself has no fungus verdict
+    ? ` In ${g.origGated} more ${g.origGated === 1 ? "photo" : "photos"} Vision saw no fungus (or gave no verdict) on the original, so those are left out.`
+    : "";
   if (!g.n) {
-    return (g.gated && !g.noGate
+    return (g.gated && !g.noGate && !g.origGated
       ? `${what}: Vision stopped seeing a fungus in all ${g.gated} ${g.gated === 1 ? "photo" : "photos"}; no shift to report.`
-      : `${what}: no usable result yet.${gatedNote}`) + noGateNote;
+      : `${what}: no usable result yet.${gatedNote}`) + noGateNote + origNote;
   }
   const main = g.up >= g.down ? { k: g.up, to: B, other: g.down, otherTo: A } : { k: g.down, to: A, other: g.up, otherTo: B };
   const mean = g.sum / g.n;
@@ -147,7 +150,7 @@ export function groupSentence(g, species) {
       ? ` A split this one-sided would come by chance about ${p < 0.001 ? "less than 1 time in 1000" : `${fmtOdds(p)}`} (sign test).`
       : ` A split like this could easily be chance (sign test p = ${p.toFixed(2)}).`;
   }
-  return s + gatedNote + noGateNote;
+  return s + gatedNote + noGateNote + origNote;
 }
 
 function fmtOdds(p) {

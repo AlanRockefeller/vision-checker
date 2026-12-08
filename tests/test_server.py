@@ -898,6 +898,21 @@ class ServerTest(unittest.TestCase):
         self.assertIn("never trained on: A 1, B 2.", text)           # inat_2 counted without a location
         self.assertIn("1 scored seed is named in no specimen list", text)   # inat_1
 
+    def test_report_skips_half_written_tmp_answers(self):
+        d = os.path.join(self.runs, "r1")
+        with open(os.path.join(d, "answers", "inat_1.json.123.456.tmp"), "w") as fh:
+            fh.write('{"ranks": {"spec')                                # cut off mid-write
+        args = type("A", (), {"run": "r1", "species": None, "split_lon": None, "focus": "west",
+                              "b_months": None, "show_text": False, "trained_to": None})
+        saved = vc.run_dir
+        vc.run_dir = lambda name: os.path.join(self.runs, name)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                vc.cmd_report(args)
+        finally:
+            vc.run_dir = saved
+        self.assertIn("| All |", open(os.path.join(d, "report.md")).read())
+
     def test_report_unknown_observers_are_not_one_observer(self):
         d = os.path.join(self.runs, "r1")
         meta = rj(os.path.join(d, "inat_meta.json"))

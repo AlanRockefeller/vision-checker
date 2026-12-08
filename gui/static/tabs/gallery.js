@@ -1,7 +1,7 @@
 // Gallery: the contrast gallery. Records as cards with their photos; presets; compare mode.
 import { h, clear, epithet, short, leanBar, leanWords, otherTop, otherTopWords, photoFig, photoBadge, MONTHS, labelMark, errorCard } from "../ui.js";
 import * as F from "../filters.js";
-import { lean, isRight } from "../stats.js";
+import { lean, isRight, call } from "../stats.js";
 import { openDetail, pin } from "../detail.js";
 
 const PRESETS = {
@@ -10,7 +10,7 @@ const PRESETS = {
     help: ([A]) => `DNA ${A}, Vision right; surest first` },
   "sure-b": { title: ([, B]) => `Sure ${B}, right`, pick: (r) => r.label === "B" && isRight(r), sort: "-lean",
     help: ([, B]) => `DNA ${B}, Vision right; surest first` },
-  "a-called-b": { title: ([A, B]) => `${A} that Vision called ${B}`, pick: (r) => r.label === "A" && !isRight(r), sort: "-lean",
+  "a-called-b": { title: ([A, B]) => `${A} that Vision called ${B}`, pick: (r) => r.label === "A" && call(r) === "B", sort: "-lean",
     help: ([A, B]) => `DNA ${A}, Vision gave ${B} more confidence; most confident mistakes first` },
   "b-called-a": { title: ([A, B]) => `${B} that Vision called ${A}`, pick: (r) => r.label === "B" && !isRight(r), sort: "lean",
     help: ([A, B]) => `DNA ${B}, Vision gave ${A} more confidence (or no preference); most confident mistakes first` },

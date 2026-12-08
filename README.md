@@ -144,9 +144,10 @@ Limits of the GUI:
   own unsequenced finds are ideal.
 - **The page's own timing has been checked by reading, not by use.** The fixes for leaving
   a tab mid-load, cancelling an edit-lab upload, and saves that overlap were traced by hand;
-  every tab renders, but nobody has clicked through those cases. A Notes draft that failed
-  to save is kept for the session and saved again when Notes reopens, over whatever the
-  server holds (a summary the edit lab added in between would be lost).
+  every tab renders, but nobody has clicked through those cases. A Notes save that
+  overlaps a pin or an edit-lab summary is merged rather than overwritten, except the last
+  save sent as the page closes: a pin made in another browser tab in that last second can
+  be lost.
 - **Edit-lab results for custom regions saved before 2026-12-07** have older variant names
   and don't pool with new results for the same edit.
 - **Some parts that talk to Vision have been tested only against fakes**: `collect` from

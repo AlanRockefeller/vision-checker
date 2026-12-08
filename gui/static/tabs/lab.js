@@ -12,6 +12,7 @@ const REGION_COLOURS = ["#8e44ad", "#16a085", "#c0398b", "#7a8f00", "#6d4c41", "
 const SECONDS_PER_CALL = 3;     // a typical Vision answer, when the rate limit is not in the way
 const PER_MINUTE = 20;          // Vision's limit for photos
 
+// `gen` counts local changes to `server` (a merged result, a deletion): a GET begun before one is stale.
 // One store per run, kept across tab switches so a queue keeps sending while another tab
 // is shown and loaded photos stay loaded. `api` is the shell's ctx.api, kept so the queue
 // never needs the mounted view; `abort` is the running queue's controller and owns it.
@@ -23,7 +24,7 @@ function storeFor(run) {
     stores.set(run, {
       run, exps: new Map(), server: [], loadedServer: false, loadError: null,
       queue: [], running: false, current: null, abort: null, stopNote: null, api: null,
-      deleting: new Set(), plans: new Map(), selected: null, sentThisRun: 0,
+      deleting: new Set(), plans: new Map(), selected: null, sentThisRun: 0, gen: 0,
     });
   }
   return stores.get(run);
@@ -55,7 +56,8 @@ const runPath = (st) => `/runs/${encodeURIComponent(st.run)}`;
 
 async function loadServer(st, ctx) {
   try {
-    const list = await ctx.api(`${runPath(st)}/experiments`);
+    let list, gen;
+    do { gen = st.gen; list = await ctx.api(`${runPath(st)}/experiments`); } while (gen !== st.gen);
     st.server = Array.isArray(list) ? list : [];
     st.loadError = null;
   } catch (e) {
@@ -172,6 +174,8 @@ async function sendVariant(st, exp, item, api, signal) {
 }
 
 function mergeResult(st, exp, res) {
+  if (res.discarded) return;   // the server dropped it: its experiment was deleted while it was out
+  st.gen++;
   let e = serverExp(st, exp.id);
   if (!e) { e = { experiment: exp.id, source_name: exp.source_name, variants: [] }; st.server.push(e); }
   if (!e.variants.some((r) => r.variant === res.variant && r.at && r.at === res.at)) e.variants.push(res);
@@ -802,7 +806,8 @@ function zoom(src) {
 }
 
 // While the DELETE is out the queue sends nothing for this experiment (runQueue skips it),
-// so no result can land after the deletion; on failure its queued edits are still there.
+// and a cancelled call still out at Vision is dropped by the server (it started before the
+// deletion), so no result can land after the deletion; on failure its queued edits are still there.
 async function deleteExperiment(id) {
   const st = view.st;
   if (!confirm(`Delete every saved result of "${sourceName(st, id)}"? This can't be undone.`)) return;
@@ -811,7 +816,7 @@ async function deleteExperiment(id) {
   refresh();
   try {
     await st.api(`${runPath(st)}/experiments/${encodeURIComponent(id)}`, { method: "DELETE" });
-    st.server = st.server.filter((e) => e.experiment !== id);
+    st.server = st.server.filter((e) => e.experiment !== id); st.gen++;
     st.queue = st.queue.filter((q) => q.expId !== id || q.state === "sending");
   } catch (e) {
     alert(`Couldn't delete: ${e.message || e}`);
@@ -859,17 +864,14 @@ function renderSummary() {
     s.groups.length ? h("div", { style: { overflowX: "auto" } }, table) : null,
     s.groups.length ? null : h("p", { class: "muted" }, "Nothing to pool yet: a photo counts once it has a result for the original and for at least one edit, and Vision did not match it to itself."),
     h("p", { class: "muted", style: { fontSize: "12px" } },
-      `"Barely" = moved less than 0.05. "Flipped" = Vision's call changed side. Edits after which Vision no longer saw a fungus, or gave no verdict, are not counted in the shift. Variants are compared by name, so the same edit on different photos is pooled.`)));
+      `"Barely" = moved less than 0.05. "Flipped" = Vision's call changed side. Edits after which Vision no longer saw a fungus, or gave no verdict, are not counted in the shift, nor are photos where that was already so for the original. Variants are compared by name, so the same edit on different photos is pooled.`)));
 }
 
+// The server appends under its notes lock, so a pin made meanwhile is kept.
 async function appendToNotes(text) {
   const st = view.st;
-  const cur = await st.api(`${runPath(st)}/notes`);
-  const old = (cur && typeof cur.text === "string") ? cur.text : "";
   const stamp = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
-  const add = `## Edit lab summary, ${stamp}\n\n${text}\n`;
-  const next = old.trim() ? `${old.replace(/\s+$/, "")}\n\n${add}` : add;
-  await st.api(`${runPath(st)}/notes`, { method: "PUT", body: { text: next } });
+  await st.api(`${runPath(st)}/notes/append`, { body: { text: `## Edit lab summary, ${stamp}\n\n${text}\n` } });
 }
 
 // keyboard: x / r / e switch the drawing tool while the bench is shown

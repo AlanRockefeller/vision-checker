@@ -103,7 +103,10 @@ Start: `./vision_checker.py gui` (or `python3 gui/server.py`), then http://127.0
   (`views.json`). View names are the page's business; the server stores strings.
   `POST` merges a patch `{key: {"i": view|null}}` into the file and answers the merged file.
 - `GET|PUT /api/runs/{run}/notes` → `{"text": "markdown…", "saved": iso}` (`notes.md`).
+  `PUT` may send `"base"`, the text the edit started from: if notes.md differs from it the
+  answer is 409 `{"error", "text", "saved"}` with the current notes.
 - `POST /api/runs/{run}/notes/pin` `{"key", "line"}` → `{"text", "saved", "already"}`.
+- `POST /api/runs/{run}/notes/append` `{"text"}` → `{"text", "saved"}`.
 - `GET /api/runs/{run}/quiz` → `[Session]`; `POST` appends a Session, `{"who", "phase",
   "started", "answers": [{"key", "label", "said", "ms"}], …}` (`quiz.json`; the server
   stores whatever object it is given, adding `"id"` and `"saved"`). The page may send its own
@@ -123,6 +126,9 @@ Start: `./vision_checker.py gui` (or `python3 gui/server.py`), then http://127.0
   "gate": verdict, "answer": {…}|null, "max_similarity": float,
   "self_match": bool, "nearest": [{"name","similarity","record_url"}], "at": iso,
   "model": {"id", "label", "name", "version"}}` (`model` is absent on results saved before it).
+  A call that started before its experiment was DELETEd (even a 404 DELETE) answers with
+  `"discarded": true` and is not saved, so a cancelled upload can't bring a deleted
+  experiment back.
   `self_match` is true when the best specimen similarity is ≥ 0.97: the photo is probably
   one of Vision's own reference photos, so the answer is that record matching itself.
   The result is appended to `experiments.json` (no image bytes are stored; the page may
@@ -227,6 +233,10 @@ with `p_a == p_b`; `call=A|B` excludes ties too.
 `preset` (`all`, `sure-a`, `sure-b`, `a-called-b`, `b-called-a`, `fence`), `sort`
 (`lean`, `-lean`, `sure`, `date`), `cols` (comma list of presets: compare mode), `open`
 (a record key: opens its detail). E.g. `ctx.go("gallery", {open: "inat_123"})`.
+`a-called-b` is A records Vision called B (`call(r) === "B"`, ties excluded); `b-called-a`
+is B records Vision didn't get right (ties included, "or no preference"). Records with no
+observer (`user` null, e.g. MO's) are left out of observer statistics (`busy`, `both`, the
+Report's observer table) but kept everywhere else, as in the CLI.
 
 ## Server notes (from the server author)
 
@@ -327,12 +337,20 @@ than A / B). `specimens` is Vision's top-level list.
 strings (`"0"`–`"999"`) → a string of at most 200 characters. PUT replaces the file and
 answers what was stored; POST merges a patch under the file lock (same checks, but a value
 may be null, which removes that tag; a record left with no tags is dropped), so two pages
-tagging the same run don't undo each other.
+tagging the same run don't undo each other. The page keeps unsaved tags in one save queue
+per run, across visits to the tab: one POST at a time, a failed patch merged back under
+newer edits, and the browser backup (`vc.views.<run>`) cleared only when nothing is unsent.
 
 **Notes.** `PUT {"text"}` → `{"text", "saved"}`; `saved` is the file's time (UTC ISO);
-`GET` before any save → `{"text": "", "saved": null}`. `POST …/notes/pin` appends one line
-(at most 2000 characters) under `## Pinned records`, adding the heading if missing, under
-the file lock; a key already in the notes is not pinned again (`already: true`).
+`GET` before any save → `{"text": "", "saved": null}`. `POST …/notes/pin` adds one line
+(at most 2000 characters) at the end of the `## Pinned records` section (before the next
+`#`/`##` heading; `###` and deeper are part of it), or adds the heading and line at the
+end of the file if the section is missing, under the file lock; a key already in the notes is not pinned again (`already: true`). `POST …/notes/append`
+adds the text after a blank line under the lock (not empty, at most 200000 characters).
+The Notes page always sends `base`; on a 409, if the server's text is the base plus
+inserted lines (pins, summaries), it puts those lines into the user's text where they
+were and saves again; otherwise it keeps the user's text, adds the server's lines it lacks
+at the end, and says so. The keepalive save on closing the page sends no `base`.
 
 **Quiz.** `id` is `YYYYMMDD-HHMMSS-xxxxxx` (local time plus random hex), made by the page
 when the session begins, or by the server if absent; `saved` UTC ISO.
@@ -403,9 +421,8 @@ the summary; a variant whose `gate` isn't `fungus` (or whose original's isn't),
 including a missing verdict (null), is shown but not counted in shifts. Cancel also stops
 an edit still being encoded: nothing is sent after Cancel. The queue sends nothing for an
 experiment while its delete is pending. Shift = variant lean − original lean (latest result of each).
-"Copy summary to notes" does `GET …/notes`, then `PUT` with the old text plus a new
-`## Edit lab summary, <UTC time>` section: it never replaces what is there (a save made in
-the Notes tab between the GET and the PUT would be lost; the two are a second apart).
+"Copy summary to notes" calls `POST …/notes/append` with a new
+`## Edit lab summary, <UTC time>` section: it never replaces what is there.
 
 **Quiz.** Only Vision reference records (`reference: true`) labelled A or B are quizzed.
 With skip-seen on, setup waits for the saved sessions and won't start if they failed to

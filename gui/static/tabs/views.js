@@ -19,13 +19,59 @@ const TITLE = new Map(VIEWS.map((v) => [v.id, v.title]));
 let onKey = null;
 let flushSave = null;
 
+// ---------------------------------------------------- saving (never lose a tag)
+// One save queue per run, kept across mounts: a later visit's tags join the same queue, so an
+// earlier visit's retry can't resend an older tag over a newer one, and only this queue clears
+// the browser backup (when nothing is left unsent). Saves send only the changes (POST merges
+// them into views.json), so another page tagging the same run keeps its tags.
+const saves = new Map();   // run -> {pending, sent, inFlight, later, ui}
+function saver(run, api) {
+  if (saves.has(run)) return saves.get(run);
+  const R = `/runs/${encodeURIComponent(run)}/views`, LS = `vc.views.${run}`;
+  let backup = null;
+  try { backup = JSON.parse(localStorage.getItem(LS) || "null"); } catch { backup = null; }
+  const st = { pending: backup || {}, sent: null, inFlight: false, ui: null };
+  // pending: what the server may not have yet, key -> {i: view|null}; sent: being sent now
+  const show = (text, cls) => { if (st.ui) { st.ui.textContent = text; st.ui.className = `small ${cls}`; } };
+  st.keepLocal = () => {
+    const all = { ...(st.sent || {}) };
+    for (const [k, m] of Object.entries(st.pending)) all[k] = { ...(all[k] || {}), ...m };
+    try { localStorage.setItem(LS, JSON.stringify(all)); } catch { /* private window */ }
+  };
+  async function save() {
+    if (st.inFlight) { st.later(); return; }
+    if (!Object.keys(st.pending).length) return;
+    st.inFlight = true;
+    st.sent = st.pending;
+    st.pending = {};
+    show("saving…", "muted");
+    try {
+      await api(R, { body: st.sent });
+      st.sent = null;
+      show("saved", "muted");
+      if (!Object.keys(st.pending).length) { try { localStorage.removeItem(LS); } catch { /* ignore */ } }
+      else st.keepLocal();
+    } catch (e) {
+      for (const [k, m] of Object.entries(st.sent)) st.pending[k] = { ...m, ...(st.pending[k] || {}) };
+      st.sent = null;
+      st.keepLocal();
+      show(`not saved (${e.message}); kept in this browser, retrying`, "error");
+      setTimeout(st.later, 4000);
+    } finally {
+      st.inFlight = false;
+    }
+  }
+  st.later = debounce(save, 700);
+  saves.set(run, st);
+  return st;
+}
+
 export default {
   id: "views",
   title: "Views",
   async mount(el, ctx) {
     el.append(h("p", { class: "muted" }, "loading…"));
     const R = `/runs/${encodeURIComponent(ctx.run)}/views`;
-    const LS = `vc.views.${ctx.run}`;
     let data, views;
     try { [data, views] = await Promise.all([ctx.rows(), ctx.api(R)]); } catch (e) { if (ctx.alive()) { clear(el); el.append(errorCard("Could not load", e)); } return; }
     if (!ctx.alive()) return;   // the user left while loading: no key handler, no saves
@@ -34,66 +80,25 @@ export default {
     ctx.species = species;
     const [A, B] = species.map(epithet);
 
-    // Unsaved tags from a previous visit (kept in the browser until the server has them).
-    let backup = null;
-    try { backup = JSON.parse(localStorage.getItem(LS) || "null"); } catch { backup = null; }
-    let dirty = false;
-    if (backup) {
-      for (const [k, m] of Object.entries(backup)) {
-        views[k] = { ...(views[k] || {}), ...m };
-        for (const [i, v] of Object.entries(m)) if (v === null) delete views[k][i];
-      }
-      dirty = true;
+    // Tags the server may not have yet (this run's queue, or the browser backup of a previous visit).
+    const st = saver(ctx.run, ctx.api);
+    for (const m0 of [st.sent, st.pending]) for (const [k, m] of Object.entries(m0 || {})) {
+      views[k] = { ...(views[k] || {}), ...m };
+      for (const [i, v] of Object.entries(m)) if (v === null) delete views[k][i];
+      if (!Object.keys(views[k]).length) delete views[k];
     }
-
-    // ---------------------------------------------------- saving (never lose a tag)
-    // Saves send only these changes (POST merges them into views.json), so another page
-    // tagging the same run keeps its tags.
-    let pending = backup || {};   // what the server may not have yet: key -> {i: view|null}
-    let sent = null;              // the changes being sent now (kept locally until answered)
-    let inFlight = false;
     const saveState = h("span", { class: "small muted" }, "");
-    const keepLocal = () => {
-      const all = { ...(sent || {}) };
-      for (const [k, m] of Object.entries(pending)) all[k] = { ...(all[k] || {}), ...m };
-      try { localStorage.setItem(LS, JSON.stringify(all)); } catch { /* private window */ }
-    };
-    async function save() {
-      if (inFlight) { later(); return; }
-      if (!Object.keys(pending).length) return;
-      inFlight = true;
-      sent = pending;
-      pending = {};
-      saveState.textContent = "saving…";
-      try {
-        await ctx.api(R, { body: sent });
-        sent = null;
-        saveState.textContent = "saved";
-        saveState.className = "small muted";
-        if (!Object.keys(pending).length) { try { localStorage.removeItem(LS); } catch { /* ignore */ } }
-        else keepLocal();
-      } catch (e) {
-        for (const [k, m] of Object.entries(sent)) pending[k] = { ...m, ...(pending[k] || {}) };
-        sent = null;
-        keepLocal();
-        saveState.textContent = `not saved (${e.message}); kept in this browser, retrying`;
-        saveState.className = "small error";
-        setTimeout(later, 4000);
-      } finally {
-        inFlight = false;
-      }
-    }
-    const later = debounce(save, 700);
-    flushSave = () => { later.flush(); if (Object.keys(pending).length) { keepLocal(); try { fetch("/api" + R, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(pending) }); } catch { /* ignore */ } } };
+    st.ui = saveState;
+    flushSave = () => st.later.flush();
     function setTag(key, i, v) {
       if (!views[key]) views[key] = {};
       if (v) views[key][String(i)] = v; else delete views[key][String(i)];
       if (!Object.keys(views[key]).length) delete views[key];
-      pending[key] = { ...(pending[key] || {}), [String(i)]: v || null };
-      keepLocal();
-      later();
+      st.pending[key] = { ...(st.pending[key] || {}), [String(i)]: v || null };
+      st.keepLocal();
+      st.later();
     }
-    if (dirty) later();
+    if (Object.keys(st.pending).length && !st.later.pending()) st.later();
 
     // ---------------------------------------------------- the work queue
     const ref = data.rows.filter((r) => r.reference && (r.photo_list || []).some((p) => p.large || p.medium));
@@ -166,6 +171,7 @@ export default {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target.closest && e.target.closest("input, textarea, select")) return;
       if (document.querySelector("dialog[open]")) return;
+      if (!items.length) return;   // the empty state: nothing to tag
       const k = e.key.toLowerCase();
       if (VIEW_BY_KEY.has(k)) { e.preventDefault(); tag(VIEW_BY_KEY.get(k)); }
       else if (k === "arrowright" || k === " ") { e.preventDefault(); skip(); }
@@ -227,7 +233,7 @@ export default {
   unmount() {
     if (onKey) document.removeEventListener("keydown", onKey);
     onKey = null;
-    if (flushSave) flushSave();
+    if (flushSave) flushSave();   // the run's queue carries on after the tab closes
     flushSave = null;
   },
 };
