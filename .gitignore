@@ -1,0 +1,6 @@
+# Your runs: cached Vision answers and iNat metadata (locations, notes). Never commit them.
+runs/
+__pycache__/
+*.pyc
+gui/.cache/
+.DS_Store
