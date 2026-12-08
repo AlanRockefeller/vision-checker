@@ -33,9 +33,6 @@ function defaultSettings(run) {
   };
 }
 
-function api(path, opts) { return view.ctx.api(path, opts); }
-const runPath = () => `/runs/${encodeURIComponent(view.ctx.run)}`;
-
 function filterOf(s) {
   const base = s.region === "custom"
     ? { lonMin: s.lonMin, lonMax: s.lonMax, latMin: s.latMin, latMax: s.latMax }
@@ -66,30 +63,46 @@ async function mount(el, ctx) {
     if (view !== me) return;
     view.error = e.message || String(e);
   }
-  loadSessions().then(() => { if (view === me && (view.mode === "setup" || view.mode === "history")) render(); });
+  loadSessions(me).then(() => { if (view === me && (view.mode === "setup" || view.mode === "history")) render(); });
   render();
 }
 
-async function loadSessions() {
+// Loaders write into the view that asked (v), never into a newer mount's.
+async function loadSessions(v = view) {
   try {
-    const list = await api(`${runPath()}/quiz`);
-    view.sessions = Array.isArray(list) ? list : [];
-    view.sessionsError = null;
+    const list = await v.ctx.api(`/runs/${encodeURIComponent(v.ctx.run)}/quiz`);
+    v.sessions = Array.isArray(list) ? list : [];
+    v.sessionsError = null;
   } catch (e) {
-    view.sessions = view.sessions || [];
-    view.sessionsError = e.message || String(e);
+    v.sessions = v.sessions || [];
+    v.sessionsError = e.message || String(e);
   }
 }
 
-async function loadNotes() {
+async function loadNotes(v = view) {
   try {
-    const n = await api(`${runPath()}/notes`);
-    view.notes = (n && n.text) || "";
-    view.notesSaved = n && n.saved;
+    const n = await v.ctx.api(`/runs/${encodeURIComponent(v.ctx.run)}/notes`);
+    v.notes = (n && n.text) || "";
+    v.notesSaved = n && n.saved;
+    v.notesError = null;
   } catch (e) {
-    view.notes = "";
-    view.notesError = e.message || String(e);
+    v.notes = "";
+    v.notesError = e.message || String(e);
   }
+}
+
+async function showHistory() {
+  const v = view;
+  v.mode = "history"; render();
+  await loadSessions(v);
+  if (view === v) render();
+}
+
+// A finished session that didn't save is lost when replaced: ask first.
+function dropUnsavedOk() {
+  const s = sessionsByRun.get(view.ctx.run);
+  return !s || s.saved || !s.answers.length
+    || confirm(`Your ${PHASES[s.phase].title} quiz (${plural(s.answers.length, "answer")}) is not saved. Discard it?`);
 }
 
 function render() {
@@ -100,7 +113,7 @@ function render() {
     root.append(h("div", { class: "quiz-nav" },
       h("h2", { style: { margin: "0 12px 0 0" } }, "Quiz: ", h("span", { class: "sp-a" }, shortName(A)), " or ", h("span", { class: "sp-b" }, shortName(B)), "?"),
       h("button", { class: `btn${view.mode === "setup" || view.mode === "notes" || view.mode === "end" ? " on" : ""}`, onclick: () => { view.mode = "setup"; render(); } }, "Take the quiz"),
-      h("button", { class: `btn${view.mode === "history" ? " on" : ""}`, onclick: async () => { view.mode = "history"; render(); await loadSessions(); render(); } }, "History")));
+      h("button", { class: `btn${view.mode === "history" ? " on" : ""}`, onclick: showHistory }, "History")));
   }
   if (view.error) { root.append(h("div", { class: "card warn" }, `Couldn't load the run's records: ${view.error}`)); return; }
   if (!view.rows && view.mode !== "run") { root.append(h("div", { class: "card muted" }, "Loading the run's records…")); return; }
@@ -118,15 +131,16 @@ function plan() {
   const s = view.settings;
   const pool = eligible(view.rows, filterOf(s));
   const exclude = s.skipSeen ? seenKeys(s.who) : new Set();
-  const pick = s.who.trim() ? pickRecords(pool, { run: view.ctx.run, who: s.who, phase: s.phase, n: Math.max(2, Number(s.n) || 20), balanced: s.balanced, exclude }) : null;
-  return { pool, pick, excludeN: exclude.size };
+  const noHistory = s.skipSeen && (view.sessions == null || view.sessionsError);   // can't skip what we can't see
+  const pick = s.who.trim() && !noHistory ? pickRecords(pool, { run: view.ctx.run, who: s.who, phase: s.phase, n: Math.max(2, Number(s.n) || 20), balanced: s.balanced, exclude }) : null;
+  return { pool, pick, excludeN: exclude.size, noHistory };
 }
 
 function renderSetup() {
   const s = view.settings, [A, B] = view.species;
   const save = () => { lsSet(settingsKey(view.ctx.run), { ...s, who: undefined }); lsSet("vc-quiz-who", s.who); };
   const upd = (k, v, rerender = true) => { s[k] = v; save(); if (rerender) render(); else updateCounts(); };
-  const all = view.rows.filter((r) => r.label === "A" || r.label === "B");
+  const all = view.rows.filter((r) => r.reference && (r.label === "A" || r.label === "B"));
   const noPhotos = all.filter((r) => !shownPhotos(r).length).length;
 
   const who = h("input", { type: "text", value: s.who, placeholder: "name or initials", size: 18, "aria-label": "who is taking it",
@@ -181,7 +195,7 @@ function renderSetup() {
 function updateCounts() {
   if (!view.counts) return;
   const s = view.settings, [A, B] = view.species;
-  const { pool, pick, excludeN } = plan();
+  const { pool, pick, excludeN, noHistory } = plan();
   const nA = pool.filter((r) => r.label === "A").length, nB = pool.length - nA;
   const parts = [h("div", {}, "Eligible: ", h("span", { class: "sp-a" }, shortName(A)), ` ${nA}, `, h("span", { class: "sp-b" }, shortName(B)), ` ${nB}.`)];
   if (pick) {
@@ -191,6 +205,12 @@ function updateCounts() {
       h("b", {}, `${cA} `, h("span", { class: "sp-a" }, epithet(A)), ` + ${cB} `, h("span", { class: "sp-b" }, epithet(B))), "."));
     if (pick.short) parts.push(h("div", { class: "warn", style: { marginTop: "4px" } }, `Fewer records than asked for${s.balanced ? " (kept balanced where possible)" : ""}. Widen the filters or ask for fewer.`));
     if (Math.min(nA, nB) < 5) parts.push(h("div", { class: "warn", style: { marginTop: "4px" } }, "One species has almost no records under these filters: the quiz would mostly be one name."));
+  } else if (noHistory && s.who.trim()) {
+    const v = view;
+    parts.push(h("div", { class: view.sessionsError ? "warn" : "muted" }, view.sessionsError
+      ? [`Couldn't load the saved sessions, so the records already shown can't be skipped: ${view.sessionsError} `,
+        h("button", { class: "btn", onclick: async () => { await loadSessions(v); if (view === v) render(); } }, "Try again")]
+      : "Loading the saved sessions…"));
   } else {
     parts.push(h("div", { class: "muted" }, "Enter a name to see which records you would get."));
   }
@@ -201,12 +221,13 @@ function updateCounts() {
 async function start() {
   const s = view.settings;
   const { pick } = plan();
-  if (!pick || !pick.records.length) return;
+  if (!pick || !pick.records.length || !dropUnsavedOk()) return;
   view.pending = { records: pick.records.map((r) => r.key), settings: { ...s, filter: filterOf(s) } };
   if (s.phase === "after") {
     view.mode = "notes";
-    if (view.notes == null) { render(); await loadNotes(); }
-    render();
+    const v = view;
+    if (v.notes == null || v.notesError) { v.notes = null; render(); await loadNotes(v); }
+    if (view === v) render();
     return;
   }
   begin();
@@ -214,7 +235,10 @@ async function start() {
 
 function begin() {
   const p = view.pending, s = p.settings;
+  const t = new Date(), p2 = (x) => String(x).padStart(2, "0");
+  const hex = [...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const sess = {
+    id: `${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}-${p2(t.getHours())}${p2(t.getMinutes())}${p2(t.getSeconds())}-${hex}`,   // the server dedupes retries on it
     run: view.ctx.run, species: view.species, who: s.who.trim(), phase: s.phase,
     started: new Date().toISOString(), keys: p.records, i: 0, photo: 0, answers: [], fb: null,
     allowCant: s.allowCant, settings: { n: s.n, balanced: s.balanced, filter: s.filter, skipSeen: s.skipSeen, allowCant: s.allowCant },
@@ -230,17 +254,19 @@ function begin() {
 
 function renderNotesGate() {
   const text = view.notes;
-  const content = text == null ? h("p", { class: "muted" }, "Loading the notes…")
+  const content = view.notesError ? null : text == null ? h("p", { class: "muted" }, "Loading the notes…")
     : !text.trim() ? h("div", { class: "warn" }, "This run has no notes yet, so there is nothing to teach from. Write them in the Notes tab first, or take a Before or Practice quiz.")
     : (() => { const d = h("div", { class: "quiz-notes" }); d.innerHTML = renderMarkdown(text); return d; })();
   const ok = h("input", { type: "checkbox", id: "quiz-read" });
-  const go = h("button", { class: "btn primary", disabled: true, onclick: begin }, "Start the After quiz");
-  ok.addEventListener("change", () => { go.disabled = !ok.checked; });
+  const ready = text != null && !!text.trim() && !view.notesError;   // only after the notes are shown
+  ok.disabled = !ready;
+  const go = h("button", { class: "btn primary", disabled: true, onclick: () => { if (ready) begin(); } }, "Start the After quiz");
+  ok.addEventListener("change", () => { go.disabled = !ok.checked || !ready; });
   view.root.append(h("div", { class: "card" },
     h("h3", {}, "Read this first: the run's notes"),
     h("p", { class: "muted" }, "This is the teaching material for the After quiz. Take your time. The notes are not shown during the quiz.",
       view.notesSaved ? ` Last saved ${fmtDate(view.notesSaved)}.` : ""),
-    view.notesError ? h("div", { class: "warn" }, `Couldn't load the notes: ${view.notesError}`) : null,
+    view.notesError ? h("div", { class: "warn" }, `Couldn't load the notes: ${view.notesError}. Go back and start again to retry.`) : null,
     content,
     h("div", { style: { marginTop: "10px" } }, h("label", {}, ok, " I have read the notes"), " ", go,
       " ", h("button", { class: "btn", onclick: () => { view.mode = "setup"; render(); } }, "Back"))));
@@ -352,26 +378,26 @@ async function finish(early = false) {
 }
 
 async function saveSession() {
-  const s = view.session;
+  const v = view, s = v.session;
   s.saving = true; s.saveError = null; render();
   const sc = scoreAnswers(s.answers, null);
   const body = {
-    who: s.who, phase: s.phase, started: s.started, finished: s.finished, complete: s.complete,
+    id: s.id, who: s.who, phase: s.phase, started: s.started, finished: s.finished, complete: s.complete,
     species: s.species, planned: s.keys.length, settings: s.settings,
     split: `pool by hash of run|person|record: before ${SPLIT.before}, after ${SPLIT.after}, practice ${SPLIT.practice}`,
     answers: s.answers,
     score: { n: sc.n, right: sc.right, cant: sc.cant, balanced: sc.balanced, vision_right: sc.vision.right, vision_balanced: sc.vision.balanced },
   };
   try {
-    const res = await api(`${runPath()}/quiz`, { method: "POST", body });
+    const res = await v.ctx.api(`/runs/${encodeURIComponent(s.run)}/quiz`, { method: "POST", body });
     s.saved = true; s.savedId = res && res.id;
     sessionsByRun.delete(s.run);
-    if (view && view.sessions) view.sessions.push({ ...body, id: s.savedId });
+    if (v.sessions && !v.sessions.some((x) => x.id === s.savedId)) v.sessions.push({ ...body, id: s.savedId });
   } catch (e) {
     s.saveError = e.message || String(e);
   } finally {
     s.saving = false;
-    if (view) render();
+    if (view === v) render();
   }
 }
 
@@ -406,8 +432,8 @@ function renderEnd() {
       sc.n < 20 ? `With ${sc.n} records, a few lucky or unlucky calls move these numbers a lot. ` : "",
       "Vision's calls are its leave-one-out answers from the run (photos alone). Those records were probably in its training, so its score here is likely optimistic."),
     h("div", { class: "quiz-row" },
-      h("button", { class: "btn primary", onclick: () => { view.session = null; sessionsByRun.delete(view.ctx.run); view.mode = "setup"; render(); } }, "Another quiz"),
-      " ", h("button", { class: "btn", onclick: async () => { view.mode = "history"; render(); await loadSessions(); render(); } }, "History"))));
+      h("button", { class: "btn primary", onclick: () => { if (!dropUnsavedOk()) return; view.session = null; sessionsByRun.delete(view.ctx.run); view.mode = "setup"; render(); } }, "Another quiz"),
+      " ", h("button", { class: "btn", onclick: showHistory }, "History"))));
   view.root.append(h("div", { class: "card" }, h("h3", {}, "Each record"), reviewTable(s.answers)));
 }
 

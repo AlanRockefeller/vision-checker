@@ -16,6 +16,9 @@ photos, and much of what it picks up overlaps with season.
 
 ## Photos alone
 
+"Right" and "called" here are pairwise leans: Vision gave that name more confidence than
+the other one. Vision's top name can be a third species; `report.md` lists top names.
+
 | Records | cervinus right | exilis right | AUC |
 |---|---|---|---|
 | All | 173/200 (86%) | 56/60 (93%) | 0.96 |

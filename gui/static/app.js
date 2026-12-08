@@ -22,7 +22,7 @@ const $status = document.getElementById("status");
 
 let runs = [];               // GET /api/runs
 let status = null;           // GET /api/status
-let current = null;          // {run, tab, key, mod, el}
+let current = null;          // {run, tab, key, mod, el, ac}
 const modules = new Map();   // id -> module promise
 const rowsCache = new Map(); // run -> Promise<rows answer>
 
@@ -173,29 +173,36 @@ async function pollStatus() {
   drawStatus();
 }
 
-let lastBusy = false;
+// Each run's job as last seen by pollRuns (start, state, end), so that a job that started and
+// finished between two polls, or was seen by another loadRuns() call, still counts as finished.
+const seenJobs = new Map();
+const jobSig = (r) => (r.job ? `${r.job.started}|${r.job.state}|${r.job.finished}` : "");
 async function pollRuns() {
-  const before = new Map(runs.map((r) => [r.name, r.job && r.job.state]));
   delete $status.dataset.runsError;
   await loadRuns();
   const busy = runs.some((r) => r.job && r.job.state === "running");
-  // A job that just finished changes the records: drop that run's cached rows.
+  // A job that finished since the last poll changes the records: drop that run's cached rows.
   for (const r of runs) {
-    if (before.get(r.name) === "running" && r.job && r.job.state !== "running") {
+    const sig = jobSig(r);
+    if ((seenJobs.get(r.name) ?? "") !== sig && r.job && r.job.state !== "running") {
       rowsCache.delete(r.name);
       window.dispatchEvent(new CustomEvent("vc:job-finished", { detail: { run: r.name, job: r.job } }));
     }
+    seenJobs.set(r.name, sig);
   }
-  lastBusy = busy;
   setTimeout(pollRuns, busy ? 3000 : 20000);
 }
 
 // ------------------------------------------------------------- ctx and mounting
 
-function makeCtx(run, tab, params) {
+function makeCtx(run, tab, params, signal) {
   const info = runInfo(run);
   const ctx = {
     run,
+    // Aborted when the shell leaves this mount: check after every await before touching the
+    // page, registering listeners or opening dialogs.
+    signal,
+    alive: () => !signal.aborted,
     species: info ? info.species : [null, null],
     runInfo: info,
     status,
@@ -214,7 +221,7 @@ function makeCtx(run, tab, params) {
     },
     invalidate() { rowsCache.delete(run); },
     go(tabId, p = {}) { go(tabId, p); },
-    setParams(p, o) { ctx.params = { ...p }; setParams(p, o); },
+    setParams(p, o) { if (signal.aborted) return; ctx.params = { ...p }; setParams(p, o); },
     refreshRuns: () => loadRuns(),
     tabs: TABS.map((t) => t.id),
   };
@@ -254,13 +261,14 @@ async function route(force = false) {
   const meta = TABS.find((t) => t.id === tab);
   document.title = `${meta.title}${run ? " · " + run : ""} · vision-checker`;
 
+  if (current) current.ac.abort();
   if (current && current.mod && current.mod.unmount) {
     try { current.mod.unmount(); } catch (e) { console.error(e); }
   }
   clear($main);
   const el = h("div", { class: "tab-" + tab });
   $main.append(el);
-  current = { run, tab, key, mod: null, el };
+  current = { run, tab, key, mod: null, el, ac: new AbortController() };
   const mine = current;
 
   if (meta.needsRun && !run) {
@@ -280,7 +288,7 @@ async function route(force = false) {
   if (mine !== current) return;
   current.mod = mod;
   try {
-    await mod.mount(el, makeCtx(run, tab, readHash().params));
+    await mod.mount(el, makeCtx(run, tab, readHash().params, mine.ac.signal));
   } catch (e) {
     console.error(e);
     if (mine !== current) return;
@@ -303,6 +311,7 @@ window.addEventListener("keydown", (e) => {
   pollStatus();
   setInterval(pollStatus, 60000);
   await loadRuns();
+  for (const r of runs) seenJobs.set(r.name, jobSig(r));
   route(true);
   setTimeout(pollRuns, runs.some((r) => r.job && r.job.state === "running") ? 3000 : 20000);
 })();

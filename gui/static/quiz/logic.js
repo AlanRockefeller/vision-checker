@@ -57,15 +57,15 @@ export const DEFAULT_FILTER = {
   minPhotos: 1, lonMin: null, lonMax: null, latMin: null, latMax: null, months: null,
 };
 
-// Records a quiz may draw: labelled A or B, with photos the page can show, and inside the
-// chosen region and months. Records without a place or month are left out when a region
-// or month filter is set.
+// Records a quiz may draw: Vision reference records (DNA-validated) labelled A or B, with
+// photos the page can show, and inside the chosen region and months. Records without a
+// place or month are left out when a region or month filter is set.
 export function eligible(rows, f = DEFAULT_FILTER) {
   const months = f.months && f.months.length ? new Set(f.months.map(Number)) : null;
   const num = (x) => (x === "" || x == null || Number.isNaN(Number(x)) ? null : Number(x));
   const lonMin = num(f.lonMin), lonMax = num(f.lonMax), latMin = num(f.latMin), latMax = num(f.latMax);
   return rows.filter((r) => {
-    if (r.label !== "A" && r.label !== "B") return false;
+    if (!r.reference || (r.label !== "A" && r.label !== "B")) return false;
     if (shownPhotos(r).length < Math.max(1, f.minPhotos || 1)) return false;
     if (lonMin != null || lonMax != null || latMin != null || latMax != null) {
       if (r.lon == null || r.lat == null) return false;

@@ -193,20 +193,33 @@ def answered_at(a):
     return (((a or {}).get("answered") or {}).get("at") or "")[:10] or None
 
 
+def ranked(a):
+    """Whether a saved or returned body is an answer build_rows can read."""
+    r = a.get("ranks") if isinstance(a, dict) else None
+    return isinstance(r, dict) and isinstance(r.get("species"), list)
+
+
 def ask(tok, d, source, sid, body, log=say, wait=time.sleep, stop=None, current=None):
     """One identify-by-observation answer, cached in answers/. A reference record is answered
     with itself left out, from stored vectors: Vision reads nothing from iNat or MO.
     `wait(seconds)` sleeps between tries, `stop()` true gives up (the GUI's cancel).
-    `current`: the model's answers_version; with it a cached answer from another version is
-    asked again, and the body should carry "rerun": true so Vision doesn't hand back the
-    answer it kept (Vision keeps every answer until someone sends rerun)."""
+    `current`: the model's answers_version; with it a cached answer from another version, or
+    a cached error, is asked again, and the body should carry "rerun": true so Vision doesn't
+    hand back the answer it kept (Vision keeps every answer until someone sends rerun).
+    A cached 401 / 403 (a token fault) is always asked again; neither is cached any more."""
     path = os.path.join(d, "answers", f"{source}_{sid}.json")
     old = None
     if os.path.exists(path):
         a = load(path)
-        if not (current and "error" not in a and answers_version(a) != current):
-            return None if "error" in a else a
-        old = a                         # re-asked; kept if the new ask fails
+        if not isinstance(a, dict) or "error" not in a and not ranked(a):
+            pass                        # not an answer: ask again
+        elif "error" in a:
+            if not current and a["error"] not in (401, 403):   # rerun or a token fault: ask again
+                return None
+        elif not (current and answers_version(a) != current):
+            return a
+        else:
+            old = a                     # re-asked; kept if the new ask fails
     for _ in range(8):
         if stop and stop():
             return None
@@ -216,6 +229,9 @@ def ask(tok, d, source, sid, body, log=say, wait=time.sleep, stop=None, current=
         try:
             with VISION_LOCK:
                 a = json.load(http_open(req, 180))
+            if not ranked(a):
+                log(f"  {source}/{sid}: an answer without species ranks, not kept")
+                return old
             save(path, a)
             time.sleep(0.3)
             return a
@@ -230,7 +246,8 @@ def ask(tok, d, source, sid, body, log=say, wait=time.sleep, stop=None, current=
             if old:
                 log(f"  {source}/{sid}: kept the earlier answer")
                 return old
-            save(path, {"error": e.code, "body": text})
+            if e.code not in (401, 403):                # a token fault isn't the record's
+                save(path, {"error": e.code, "body": text})
             return None
         except Exception as e:  # noqa: BLE001 - a network blip: try again
             log(f"  {source}/{sid}: {type(e).__name__} {e}")
@@ -269,7 +286,8 @@ def collect(tok, d, species, top_k=10, limit=None, log=say, progress=None, stop=
     `progress(done, labels, queue)` after each record; `stop()` true ends it after the
     current call. `model`: a public model id ("v1", "v2"); default the run's own, else
     Vision's default. A run keeps one model: naming another raises ModelError. `rerun`:
-    ask again every record whose cached answer is from an older answers_version, and make
+    ask again every record whose cached answer is from an older answers_version or is an
+    error, and make
     Vision answer afresh instead of giving back what it kept. Returns how many were asked."""
     targets = set(species)
     run_path = os.path.join(d, "run.json")
@@ -322,7 +340,7 @@ def collect(tok, d, species, top_k=10, limit=None, log=say, progress=None, stop=
         for s in (a.get("specimens") or []) + [s for p in a.get("per_photo") or []
                                                for s in p.get("specimens") or []]:
             k2 = f"{s.get('source')}_{s.get('source_id')}"
-            if s.get("name") in targets and s.get("source") in ("inat", "mo"):
+            if s.get("source") in ("inat", "mo") and s.get("name") and (s["name"] in targets or k2 in labels):
                 if k2 not in labels:
                     queue.append(k2)
                 labels[k2] = s["name"]          # Vision's label wins over a seed's iNat taxon
@@ -404,7 +422,7 @@ def build_rows(d, a_name, b_name, meta=None, answer=None):
     rows = []
     for k, label in labels.items():
         ans = answer(k)
-        if not ans or "error" in ans or label not in (a_name, b_name):
+        if not ranked(ans) or label not in (a_name, b_name):
             continue
         sp = {r["name"]: r for r in ans["ranks"]["species"]}
         row = {"key": k, "label": "A" if label == a_name else "B",
@@ -505,6 +523,19 @@ def cmd_report(args):
             out(f"{early} of them before Vision's {CONFIDENCE_RULES_CHANGED} confidence changes "
                 f"(single-reference species capped, chances scaled by reference count): "
                 f"don't mix them with newer answers; `collect --rerun` replaces them.")
+    named = set()                       # records some answer's specimen list names
+    for f in os.listdir(os.path.join(d, "answers")):
+        a = load(os.path.join(d, "answers", f))
+        if ranked(a):
+            named |= {f"{x.get('source')}_{x.get('source_id')}" for x in (a.get("specimens") or [])
+                      + [x for p in a.get("per_photo") or [] for x in p.get("specimens") or []]}
+    seeds = {f"{s['source']}_{s['id']}" for s in read_seeds(d)}
+    unnamed = sum(r["key"] in seeds and r["key"] not in named for r in ref)
+    if unnamed:
+        one = unnamed == 1
+        out(f"{unnamed} scored {'seed is' if one else 'seeds are'} named in no specimen list, so "
+            f"{'it keeps' if one else 'they keep'} seeds.tsv's label (an iNat taxon for "
+            f"`seeds --inat-field`): check it is {'its' if one else 'their'} DNA name.")
     out("A record counts as right when Vision gives its DNA name more confidence than the "
         "other name (whatever else it lists). AUC: how well Vision's lean ranks B above A.")
     out()
@@ -544,10 +575,11 @@ def cmd_report(args):
         na, nb = (sum(r["label"] == x for r in inb + outb) for x in "AB")
         out(f"Season rule alone (months {args.b_months} = B): A right {ra}/{na}, B right {rb}/{nb}.")
     out()
-    calls = collections.Counter(("B" if r["p_b"] > r["p_a"] else "A", r["label"]) for r in region)
+    calls = collections.Counter(("B" if r["p_b"] > r["p_a"] else "A", r["label"])
+                                for r in region if r["p_a"] != r["p_b"])
     out(f"What a call is worth here: Vision leaning A was A {calls['A', 'A']} of "
         f"{calls['A', 'A'] + calls['A', 'B']} times; leaning B was B {calls['B', 'B']} of "
-        f"{calls['B', 'B'] + calls['B', 'A']} times.")
+        f"{calls['B', 'B'] + calls['B', 'A']} times (ties left out).")
     out()
     out("## Month found (A / B)")
     out()
@@ -588,7 +620,7 @@ def cmd_report(args):
         out("This model's training cut-off is unknown (v2's card gives none): "
             "`report --trained-to YYYY-MM-DD` counts the records posted after it.")
     if snap:
-        new = collections.Counter(r["label"] for r in located if (r["created"] or "") > snap)
+        new = collections.Counter(r["label"] for r in ref if (r["created"] or "") > snap)
         out()
         out(f"Posted to iNat after the training snapshot ({snap}), so never trained on: "
             f"A {new['A']}, B {new['B']}.")

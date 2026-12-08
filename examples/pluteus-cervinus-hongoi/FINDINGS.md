@@ -7,10 +7,14 @@ the hongoi records listed as nearest matches there. Full tables: [`report.md`](r
 
 ## Short answer
 
-Partly, about four calls in five. Unlike cervinus/exilis, season and region don't explain
+Partly: about four records in five lean to the right name of the two (a pairwise lean,
+not Vision's top name). Unlike cervinus/exilis, season and region don't explain
 it: the photos carry the signal.
 
 ## Photos alone
+
+"Right" and "called" here are pairwise leans: Vision gave that name more confidence than
+the other one. Vision's top name can be a third species; `report.md` lists top names.
 
 | Records | cervinus right | hongoi right | AUC |
 |---|---|---|---|

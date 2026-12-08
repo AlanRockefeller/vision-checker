@@ -11,14 +11,10 @@ export function pinLine(row, species, ctx) {
     `${bits ? " · " + bits : ""} · ${row.url || ""}`;
 }
 
-export async function pin(ctx, row) {
-  const n = await ctx.api(`/runs/${encodeURIComponent(ctx.run)}/notes`);
-  let text = (n && n.text) || "";
-  if (new RegExp(`\\b${row.key}\\b`).test(text)) return { ...n, already: true };
-  if (text && !text.endsWith("\n")) text += "\n";
-  if (!/^## Pinned records/m.test(text)) text += (text ? "\n" : "") + "## Pinned records\n\n";
-  text += pinLine(row, ctx.species, ctx) + "\n";
-  return ctx.api(`/runs/${encodeURIComponent(ctx.run)}/notes`, { method: "PUT", body: { text } });
+// The server appends the line under "## Pinned records" (unless the key is already in the
+// notes) in one locked step, so two quick pins can't undo each other.
+export function pin(ctx, row) {
+  return ctx.api(`/runs/${encodeURIComponent(ctx.run)}/notes/pin`, { body: { key: row.key, line: pinLine(row, ctx.species, ctx).replace(/[\r\n]+/g, " ") } });
 }
 
 export function openDetail(ctx, key, { keys = null, onClose = null, onMove = null, rowsByKey = null } = {}) {

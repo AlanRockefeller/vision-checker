@@ -27,16 +27,15 @@ const SORTS = {
 const PAGE = 48, COLPAGE = 16;
 
 let detail = null;
-let alive = false;
 
 export default {
   id: "gallery",
   title: "Gallery",
   async mount(el, ctx) {
-    alive = true;
     el.append(h("p", { class: "muted" }, "loading records…"));
     let data;
-    try { data = await ctx.rows(); } catch (e) { clear(el); el.append(errorCard("Could not load the records", e)); return; }
+    try { data = await ctx.rows(); } catch (e) { if (ctx.alive()) { clear(el); el.append(errorCard("Could not load the records", e)); } return; }
+    if (!ctx.alive()) return;
     const species = data.species || ctx.species;
     ctx.species = species;
     const sp = species.map(epithet);
@@ -74,7 +73,7 @@ export default {
       detail = openDetail(ctx, key, {
         keys, rowsByKey: byKey,
         onMove: (k) => update({ open: k }, false),
-        onClose: () => { detail = null; if (alive) update({ open: null }, false); },
+        onClose: () => { detail = null; if (ctx.alive()) update({ open: null }, false); },
       });
     }
 
@@ -188,7 +187,6 @@ export default {
     draw();
   },
   unmount() {
-    alive = false;
     if (detail) { const d = detail; detail = null; d.close(); }
   },
 };

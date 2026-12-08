@@ -2,6 +2,7 @@
 
 Reference records scored: A 31 of 32 held, B 15 of 15 held. Each answered with its own record left out, place and date off. Model MycoMap Vision v1 2026-10-13.4.
 Answers made 2026-12-07 to 2026-12-07.
+2 scored seeds are named in no specimen list, so they keep seeds.tsv's label (an iNat taxon for `seeds --inat-field`): check it is their DNA name.
 A record counts as right when Vision gives its DNA name more confidence than the other name (whatever else it lists). AUC: how well Vision's lean ranks B above A.
 
 | Records | A right | B right | balanced | AUC (95%) |
@@ -19,7 +20,7 @@ Everything below is the west side only (40 records).
 | 1 photo | 2/2 (100%) | 0/0 | n/a | n/a |
 | 3+ photos | 12/18 (67%) | 8/11 (73%) | 70% | 0.85 (0.69-0.96) |
 
-What a call is worth here: Vision leaning A was A 18 of 21 times; leaning B was B 12 of 19 times.
+What a call is worth here: Vision leaning A was A 17 of 20 times; leaning B was B 12 of 19 times (ties left out).
 
 ## Month found (A / B)
 

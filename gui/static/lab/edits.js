@@ -24,6 +24,9 @@ export const STEP_TYPES = [
   { op: "keep", label: "Keep only region", kind: "region", params: [{ key: "region", region: true }, { key: "fill", fill: true, value: "kept" }] },
 ];
 
+// Region names the editor offers. Variant names with only these regions stay plain words.
+export const REGION_NAMES = ["mushroom", "cap", "gills", "stem", "base"];
+
 export function slug(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "region";
 }
@@ -51,9 +54,28 @@ function fillSuffix(fill) {
   return !fill || fill === "kept" ? "" : `-${fill}`;
 }
 
+// Plain names are unambiguous only for the built-in regions: a custom region name (say
+// "cap-grey" or "background") could read like another edit, so a step on one, or a name
+// over the server's 80 characters, gets "+" and a hash of the ordered steps.
+export const NAME_MAX = 80;
+
 export function variantName(steps) {
   if (!steps || !steps.length) return "original";
-  return steps.map(stepName).join("--").slice(0, 120);
+  const name = steps.map(stepName).join("--");
+  const plain = steps.every((st) => st.region == null || REGION_NAMES.includes(slug(st.region)));
+  return plain && name.length <= NAME_MAX ? name : `${name.slice(0, NAME_MAX - 9)}+${stepsHash(steps)}`;
+}
+
+function stepsHash(steps) {
+  const canon = JSON.stringify(steps.map((st) => {
+    const n = { ...st };
+    if (n.region != null) n.region = slug(n.region);
+    if ((n.op === "hide" || n.op === "keep") && !n.fill) n.fill = "kept";
+    return Object.keys(n).sort().map((k) => [k, n[k]]);
+  }));
+  let h = 0x811c9dc5;   // FNV-1a
+  for (let i = 0; i < canon.length; i++) h = Math.imul(h ^ canon.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, "0");
 }
 
 export function describeStep(st) {

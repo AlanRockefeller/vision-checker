@@ -54,8 +54,8 @@ export function experimentRows(exp, stepsLookup = () => null) {
     rows.push({
       name, result: r, steps, lean, gate,
       shift: orig && name !== "original" ? lean - oLean : null,
-      gateOk: gate == null || gate === "fungus",
-      origGateOk: oGate == null || oGate === "fungus",
+      gateOk: gate === "fungus",           // no verdict = not counted either
+      origGateOk: oGate === "fungus",
       weak: (r.p_a || 0) + (r.p_b || 0) < 0.02,
       runs: countRuns(exp, name),
     });
@@ -78,12 +78,12 @@ export function summarise(experiments, species, stepsLookup = () => null) {
       let g = groups.get(row.name);
       if (!g) {
         g = { name: row.name, steps: row.steps, n: 0, up: 0, down: 0, flat: 0, flips: 0, sum: 0,
-              gated: 0, origGated: 0, shifts: [] };
+              gated: 0, noGate: 0, origGated: 0, shifts: [] };
         groups.set(row.name, g);
       }
       if (!g.steps && row.steps) g.steps = row.steps;
       if (!row.origGateOk) { g.origGated++; continue; }
-      if (!row.gateOk) { g.gated++; continue; }
+      if (!row.gateOk) { if (row.gate == null) g.noGate++; else g.gated++; continue; }
       g.n++; g.sum += row.shift; g.shifts.push(row.shift);
       if (row.shift >= FLAT) g.up++; else if (row.shift <= -FLAT) g.down++; else g.flat++;
       const oLean = row.lean - row.shift;
@@ -116,10 +116,13 @@ export function groupSentence(g, species) {
   const gatedNote = g.gated
     ? ` In ${g.gated} more ${g.gated === 1 ? "photo" : "photos"} Vision stopped seeing a fungus at all, so those are left out.`
     : "";
+  const noGateNote = g.noGate
+    ? ` In ${g.noGate} more ${g.noGate === 1 ? "photo" : "photos"} Vision gave no fungus verdict, so those are left out.`
+    : "";
   if (!g.n) {
-    return g.gated
+    return (g.gated && !g.noGate
       ? `${what}: Vision stopped seeing a fungus in all ${g.gated} ${g.gated === 1 ? "photo" : "photos"}; no shift to report.`
-      : `${what}: no usable result yet.`;
+      : `${what}: no usable result yet.${gatedNote}`) + noGateNote;
   }
   const main = g.up >= g.down ? { k: g.up, to: B, other: g.down, otherTo: A } : { k: g.down, to: A, other: g.up, otherTo: B };
   const mean = g.sum / g.n;
@@ -144,7 +147,7 @@ export function groupSentence(g, species) {
       ? ` A split this one-sided would come by chance about ${p < 0.001 ? "less than 1 time in 1000" : `${fmtOdds(p)}`} (sign test).`
       : ` A split like this could easily be chance (sign test p = ${p.toFixed(2)}).`;
   }
-  return s + gatedNote;
+  return s + gatedNote + noGateNote;
 }
 
 function fmtOdds(p) {

@@ -1,6 +1,9 @@
 # Pluteus cervinus (A) vs Pluteus hongoi (B)
 
-Reference records scored: A 215 of 281 held, B 278 of 349 held. Each answered with its own record left out, place and date off. Model 2026-10-13.4.
+Reference records scored: A 215 of 281 held, B 278 of 349 held. Each answered with its own record left out, place and date off. Model MycoMap Vision 2026-10-13.4.
+Answers made 2026-11-10 to 2026-11-10.
+493 of them before Vision's 2026-11-29 confidence changes (single-reference species capped, chances scaled by reference count): don't mix them with newer answers; `collect --rerun` replaces them.
+9 scored seeds are named in no specimen list, so they keep seeds.tsv's label (an iNat taxon for `seeds --inat-field`): check it is their DNA name.
 A record counts as right when Vision gives its DNA name more confidence than the other name (whatever else it lists). AUC: how well Vision's lean ranks B above A.
 
 | Records | A right | B right | balanced | AUC (95%) |
@@ -22,7 +25,7 @@ Everything below is the east side only (400 records).
 
 Season rule alone (months 6,7,8,9 = B): A right 87/149, B right 150/251.
 
-What a call is worth here: Vision leaning A was A 106 of 129 times; leaning B was B 228 of 271 times.
+What a call is worth here: Vision leaning A was A 106 of 129 times; leaning B was B 228 of 271 times (ties left out).
 
 ## Month found (A / B)
 

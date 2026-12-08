@@ -27,7 +27,8 @@ export default {
     const R = `/runs/${encodeURIComponent(ctx.run)}/views`;
     const LS = `vc.views.${ctx.run}`;
     let data, views;
-    try { [data, views] = await Promise.all([ctx.rows(), ctx.api(R)]); } catch (e) { clear(el); el.append(errorCard("Could not load", e)); return; }
+    try { [data, views] = await Promise.all([ctx.rows(), ctx.api(R)]); } catch (e) { if (ctx.alive()) { clear(el); el.append(errorCard("Could not load", e)); } return; }
+    if (!ctx.alive()) return;   // the user left while loading: no key handler, no saves
     views = views || {};
     const species = data.species || ctx.species;
     ctx.species = species;
@@ -46,25 +47,34 @@ export default {
     }
 
     // ---------------------------------------------------- saving (never lose a tag)
+    // Saves send only these changes (POST merges them into views.json), so another page
+    // tagging the same run keeps its tags.
     let pending = backup || {};   // what the server may not have yet: key -> {i: view|null}
+    let sent = null;              // the changes being sent now (kept locally until answered)
     let inFlight = false;
     const saveState = h("span", { class: "small muted" }, "");
-    const keepLocal = () => { try { localStorage.setItem(LS, JSON.stringify(pending)); } catch { /* private window */ } };
+    const keepLocal = () => {
+      const all = { ...(sent || {}) };
+      for (const [k, m] of Object.entries(pending)) all[k] = { ...(all[k] || {}), ...m };
+      try { localStorage.setItem(LS, JSON.stringify(all)); } catch { /* private window */ }
+    };
     async function save() {
       if (inFlight) { later(); return; }
       if (!Object.keys(pending).length) return;
       inFlight = true;
-      const sent = pending;
+      sent = pending;
       pending = {};
       saveState.textContent = "saving…";
       try {
-        await ctx.api(R, { method: "PUT", body: views });
+        await ctx.api(R, { body: sent });
+        sent = null;
         saveState.textContent = "saved";
         saveState.className = "small muted";
         if (!Object.keys(pending).length) { try { localStorage.removeItem(LS); } catch { /* ignore */ } }
         else keepLocal();
       } catch (e) {
         for (const [k, m] of Object.entries(sent)) pending[k] = { ...m, ...(pending[k] || {}) };
+        sent = null;
         keepLocal();
         saveState.textContent = `not saved (${e.message}); kept in this browser, retrying`;
         saveState.className = "small error";
@@ -74,7 +84,7 @@ export default {
       }
     }
     const later = debounce(save, 700);
-    flushSave = () => { later.flush(); if (Object.keys(pending).length) { keepLocal(); try { fetch("/api" + R, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(views) }); } catch { /* ignore */ } } };
+    flushSave = () => { later.flush(); if (Object.keys(pending).length) { keepLocal(); try { fetch("/api" + R, { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(pending) }); } catch { /* ignore */ } } };
     function setTag(key, i, v) {
       if (!views[key]) views[key] = {};
       if (v) views[key][String(i)] = v; else delete views[key][String(i)];

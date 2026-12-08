@@ -839,6 +839,64 @@ class ServerTest(unittest.TestCase):
         finally:
             vc.run_dir = saved
 
+    def test_ask_retries_token_faults_and_keeps_only_answers(self):
+        d = os.path.join(self.runs, "r1")
+        path = lambda k: os.path.join(d, "answers", f"{k}.json")   # noqa: E731
+        ask = lambda sid, **kw: vc.ask(SECRET, d, "inat", sid, b"{}", log=lambda s: None,  # noqa: E731
+                                       wait=lambda s: None, **kw)
+        self.net.graph["inat_5"] = self.net.graph["inat_9"] = answer(0.6, 0.2)
+        self.assertIsNone(ask("5"))                                  # a cached 404 stays
+        self.assertEqual(ask("5", current="av1-new")["ranks"], answer(0.6, 0.2)["ranks"])   # rerun asks it
+        vc.save(path("inat_9"), {"error": 401, "body": "bad token"})
+        self.assertIsNotNone(ask("9"))                               # a token fault is asked again
+        self.assertIn("ranks", rj(path("inat_9")))
+        saved = vc.http_open
+        try:
+            def refuse(req, timeout):
+                raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b"bad token"))
+            vc.http_open = refuse
+            self.assertIsNone(ask("10"))
+            self.assertFalse(os.path.exists(path("inat_10")))       # not cached against the record
+            for body in (b"null", b'{"model": {}}'):
+                vc.http_open = lambda req, timeout: io.BytesIO(body)   # noqa: E731
+                self.assertIsNone(ask("11"))
+                self.assertFalse(os.path.exists(path("inat_11")))
+        finally:
+            vc.http_open = saved
+        vc.save(path("inat_11"), None)
+        self.net.graph["inat_11"] = answer(0.6, 0.2)
+        self.assertIsNotNone(ask("11"))                              # a saved null is asked again
+
+    def test_collect_relabels_a_seed_vision_names_otherwise(self):
+        self.graph()
+        self.net.graph["inat_2"]["specimens"].append(spec("Pluteus exilis", "inat", "1"))
+        self.fresh_run("c8")
+        d = os.path.join(self.runs, "c8")
+        vc.collect(SECRET, d, [A, B], log=lambda s: None)
+        labels = rj(os.path.join(d, "labels.json"))
+        self.assertEqual(labels["inat_1"], "Pluteus exilis")
+        self.assertNotIn("inat_6", labels)                           # unlisted others aren't added
+        self.assertNotIn("inat_1", [r["key"] for r in vc.build_rows(d, A, B)])
+
+    def test_report_ties_and_unlocated_new_records(self):
+        d = os.path.join(self.runs, "r1")
+        meta = rj(os.path.join(d, "inat_meta.json"))
+        meta[1]["location"] = None                                   # inat_2 (B) has no location
+        vc.save(os.path.join(d, "inat_meta.json"), meta)
+        args = type("A", (), {"run": "r1", "species": None, "split_lon": None, "focus": "west",
+                              "b_months": None, "show_text": False, "trained_to": "2025-01-01"})
+        saved = vc.run_dir
+        vc.run_dir = lambda name: os.path.join(self.runs, name)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                vc.cmd_report(args)
+        finally:
+            vc.run_dir = saved
+        text = open(os.path.join(d, "report.md")).read()
+        self.assertIn("leaning A was A 1 of 1 times", text)          # inat_3's 0.3 / 0.3 tie left out
+        self.assertIn("never trained on: A 1, B 2.", text)           # inat_2 counted without a location
+        self.assertIn("1 scored seed is named in no specimen list", text)   # inat_1
+
 
 @unittest.skipUnless(os.path.exists(os.path.join(ROOT, "runs", "pluteus-cervinus-hongoi", "inat_meta.json")),
                      "the real run folder is not here")

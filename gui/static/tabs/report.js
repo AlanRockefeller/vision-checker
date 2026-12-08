@@ -13,7 +13,8 @@ export default {
   async mount(el, ctx) {
     el.append(h("p", { class: "muted" }, "loading records…"));
     let data;
-    try { data = await ctx.rows(); } catch (e) { clear(el); el.append(errorCard("Could not load the records", e)); return; }
+    try { data = await ctx.rows(); } catch (e) { if (ctx.alive()) { clear(el); el.append(errorCard("Could not load the records", e)); } return; }
+    if (!ctx.alive()) return;
     const species = data.species || ctx.species;
     ctx.species = species;
     const [A, B] = species.map(epithet);
@@ -135,8 +136,8 @@ export default {
           best ? h("button", { class: "btn small", title: "the threshold with the best balanced accuracy on these same records: optimistic, not a rule to use",
             onclick: () => setParams({ ...params, t: best.t.toFixed(3) }) }, `use the tuned one (${Math.round(100 * best.t)}%)`) : null),
         h("p", { class: "small" }, `At ${Math.round(100 * t)}%: ${A} calls right `,
-          n(`${c("A", at).right} of ${c("A", at).n}`, { l1: String(t), l0: null }, null, fp), ` (${pctN(c("A", at).right, c("A", at).n)}), ${B} calls right `,
-          n(`${c("B", at).right} of ${c("B", at).n}`, { l0: String(t + 1e-9), l1: null }, null, fp), ` (${pctN(c("B", at).right, c("B", at).n)}); `,
+          n(`${c("A", at).right} of ${c("A", at).n}`, { l1: String(t + 1e-9), l0: null, tie: "0" }, null, fp), ` (${pctN(c("A", at).right, c("A", at).n)}), ${B} calls right `,
+          n(`${c("B", at).right} of ${c("B", at).n}`, { l0: String(t + 1e-9), l1: null, tie: "0" }, null, fp), ` (${pctN(c("B", at).right, c("B", at).n)}); `,
           `${A} right ${at.aRight}/${at.aN}, ${B} right ${at.bRight}/${at.bN}, balanced ${at.balanced === null ? "n/a" : pctN(at.balanced, 1)}.`),
         best ? h("p", { class: "warn small" }, `Tuned on these same records (optimistic): the best threshold here is ${Math.round(100 * best.t)}% ${B}, `,
           `balanced ${pctN(best.balanced, 1)} against ${sc.balanced === null ? "n/a" : pctN(sc.balanced, 1)} at “more confidence”. A threshold chosen on the records it is scored on always looks better than it will on new finds.`) : null);

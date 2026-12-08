@@ -702,6 +702,52 @@ class App:
             write_json(os.path.join(d, "views.json"), body)
         return body
 
+    def patch_views(self, name, body):
+        """Merge {key: {photo index: view | null}} into views.json (null removes a tag), so two
+        pages tagging the same run don't undo each other's tags. Answers the merged file."""
+        d = self.run_path(name)
+        if not isinstance(body, dict):
+            raise ApiError(400, "views must be an object")
+        for k, v in body.items():
+            if not KEY_RE.fullmatch(k) or not isinstance(v, dict):
+                raise ApiError(400, f"bad views entry {k[:40]!r}: key like inat_123, value an object")
+            for i, name_ in v.items():
+                if not re.fullmatch(r"[0-9]{1,3}", i) or not (
+                        name_ is None or isinstance(name_, str) and len(name_) <= 200):
+                    raise ApiError(400, f"bad view in {k}: photo index -> a short string or null")
+        with self.file_lock:
+            cur = self.get_views(name)
+            for k, v in body.items():
+                m = {**cur.get(k, {}), **v}
+                m = {i: x for i, x in m.items() if x is not None}
+                if m:
+                    cur[k] = m
+                else:
+                    cur.pop(k, None)
+            write_json(os.path.join(d, "views.json"), cur)
+        return cur
+
+    def pin_note(self, name, body):
+        """Append one record's line under "## Pinned records" in notes.md, unless the key is
+        already there. Read and write happen under one lock, so pins never undo each other."""
+        d = self.run_path(name)
+        key = body.get("key") if isinstance(body, dict) else None
+        line = body.get("line") if isinstance(body, dict) else None
+        if not isinstance(key, str) or not KEY_RE.fullmatch(key):
+            raise ApiError(400, "give {\"key\": \"inat_123\", \"line\": \"...\"}")
+        if not isinstance(line, str) or not line.strip() or "\n" in line or "\r" in line or len(line) > 2000:
+            raise ApiError(400, "line must be one line of at most 2000 characters")
+        with self.file_lock:
+            text = self.get_notes(name)["text"]
+            if re.search(rf"\b{re.escape(key)}\b", text):
+                return {**self.get_notes(name), "already": True}
+            if text and not text.endswith("\n"):
+                text += "\n"
+            if not re.search(r"^## Pinned records", text, re.M):
+                text += ("\n" if text else "") + "## Pinned records\n\n"
+            write_atomic(os.path.join(d, "notes.md"), text + line + "\n")
+            return {**self.get_notes(name), "already": False}
+
     def get_notes(self, name):
         path = os.path.join(self.run_path(name), "notes.md")
         if not os.path.exists(path):
@@ -725,10 +771,16 @@ class App:
         d = self.run_path(name)
         if not isinstance(body, dict):
             raise ApiError(400, "a quiz session is an object")
-        s = dict(body, id=f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}", saved=now_iso())
+        sid = body.get("id")   # the page's own id makes a retried POST idempotent
+        if sid is not None and not (isinstance(sid, str) and re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{6,32}", sid)):
+            raise ApiError(400, "id must look like YYYYMMDD-HHMMSS-hex")
+        s = dict(body, id=sid or f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}", saved=now_iso())
         with self.file_lock:
             path = os.path.join(d, "quiz.json")
             sessions = read_json(path, []) or []
+            same = [x for x in sessions if sid and isinstance(x, dict) and x.get("id") == sid]
+            if same:
+                return same[0]
             sessions.append(s)
             write_json(path, sessions)
         return s
@@ -738,6 +790,10 @@ class App:
     def identify(self, name, fields, files):
         d = self.run_path(name)
         a_name, b_name = self.species_of(d)
+        model_id = (self.run_info(d).get("model") or {}).get("id")   # a run pinned to v2 asks v2
+        if model_id is not None and not (isinstance(model_id, str)
+                                         and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", model_id)):
+            raise ApiError(409, "run.json has a bad model id")
         exp = fields.get("experiment", "")
         if not EXP_RE.fullmatch(exp):
             raise ApiError(400, "experiment must match [a-z0-9-]{1,60}")
@@ -762,8 +818,10 @@ class App:
                     or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
                 raise ApiError(400, "photos must be JPEG (or PNG / WebP)")
         tok = self.need_token()
-        ans = self.vision_identify(tok, photos)
+        ans = self.vision_identify(tok, photos, model_id)
         result = self.lab_result(ans, a_name, b_name, exp, variant)
+        result["model"] = {"id": model_id, **{k: (ans.get("model") or {}).get(k)
+                                              for k in ("label", "name", "version")}}
         stored = dict(result, source_name=source_name, params=params, photos=ans.get("photos"))
         if thumb:
             stored["thumb"] = thumb
@@ -774,9 +832,10 @@ class App:
             write_json(path, ex)
         return dict(result, source_name=source_name, params=params, photos=ans.get("photos"))
 
-    def vision_identify(self, tok, photos):
+    def vision_identify(self, tok, photos, model=None):
         boundary = "vc" + secrets.token_hex(16)
-        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="top_k"\r\n\r\n10\r\n'.encode()]
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                 for k, v in (("top_k", 10), ("model", model)) if v]
         for n, (_, filename, data) in enumerate(photos):
             ctype = ("image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[:4] == b"RIFF"
                      else "image/jpeg")
@@ -1161,6 +1220,18 @@ def _views(h, q, run):
 def _views_put(h, q, run):
     h.app.run_path(run)
     return 200, h.app.put_views(run, h.json_body())
+
+
+@route("POST", R + r"/views")
+def _views_patch(h, q, run):
+    h.app.run_path(run)
+    return 200, h.app.patch_views(run, h.json_body())
+
+
+@route("POST", R + r"/notes/pin")
+def _notes_pin(h, q, run):
+    h.app.run_path(run)
+    return 200, h.app.pin_note(run, h.json_object())
 
 
 @route("GET", R + r"/notes")

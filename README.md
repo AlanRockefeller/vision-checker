@@ -71,7 +71,10 @@ from October still come back as they were, from before the 2026-11-29 changes to
 confidence is stated (a species on a single reference record capped at 0.49, chances
 scaled by reference count). `collect --rerun` (the GUI's "rerun stale") asks again every
 record whose cached answer is from another `answers_version` than the model's current one,
-with `rerun` (a re-ask that fails keeps the old answer). `answers_version` moves nightly or
+with `rerun` (a re-ask that fails keeps the old answer), and asks again any record whose
+cached answer is an error. A token error (401/403) is never cached, so fixing the token is
+enough without `--rerun`. `report` says how many scored seeds no specimen list names: those
+keep their `seeds.tsv` label, so check that it is the DNA name. `answers_version` moves nightly or
 sooner, so a rerun re-asks nearly every record. It replaces the run's answers in place: to
 keep the old numbers (the `FINDINGS.md` runs), copy the run folder first or start a new run
 from the same seeds. `collect` and the report say how many answers predate Vision's
@@ -139,6 +142,13 @@ Limits of the GUI:
   already holds finds itself (best similarity 0.97 or more), so every edit looks like it
   does nothing; such an experiment is marked "not usable" and left out of the summary. Your
   own unsequenced finds are ideal.
+- **The page's own timing has been checked by reading, not by use.** The fixes for leaving
+  a tab mid-load, cancelling an edit-lab upload, and saves that overlap were traced by hand;
+  every tab renders, but nobody has clicked through those cases. A Notes draft that failed
+  to save is kept for the session and saved again when Notes reopens, over whatever the
+  server holds (a summary the edit lab added in between would be lost).
+- **Edit-lab results for custom regions saved before 2026-12-07** have older variant names
+  and don't pool with new results for the same edit.
 - **Some parts that talk to Vision have been tested only against fakes**: `collect` from
   the GUI, the species type-ahead and the edit lab's uploads. Checked live (2026-12-07):
   the status line's models, making a v2 run from the GUI's server, CLI `collect --model v2`

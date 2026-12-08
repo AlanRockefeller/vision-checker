@@ -3,18 +3,18 @@
 import { h, svg, clear, put, injectStyle, leanBar } from "../lab/dom.js";
 import { LAB_CSS } from "../lab/style.js";
 import { applyStack, regionBBox, regionMask } from "../lab/pixels.js";
-import { STEP_TYPES, FILLS, variantName, describeSteps, shortLabel, standardBattery, regionsUsed, slug } from "../lab/edits.js";
+import { STEP_TYPES, FILLS, REGION_NAMES, variantName, describeSteps, shortLabel, standardBattery, regionsUsed, slug } from "../lab/edits.js";
 import { experimentRows, summarise, latestByVariant, selfMatchOf, resultLean } from "../lab/summary.js";
 import { shortName, epithet, leanWords, shiftWords, fmtSigned, fmtConf, plural } from "../lab/words.js";
 import { loadFile, downscale, encodeJpeg, thumbDataUrl, fileId, canvasOf, PREVIEW_LONG, SEND_LONG, SEND_QUALITY } from "../lab/canvas.js";
 
-const REGION_NAMES = ["mushroom", "cap", "gills", "stem", "base"];
 const REGION_COLOURS = ["#8e44ad", "#16a085", "#c0398b", "#7a8f00", "#6d4c41", "#00838f", "#5e35b1"];
 const SECONDS_PER_CALL = 3;     // a typical Vision answer, when the rate limit is not in the way
 const PER_MINUTE = 20;          // Vision's limit for photos
 
 // One store per run, kept across tab switches so a queue keeps sending while another tab
-// is shown and loaded photos stay loaded.
+// is shown and loaded photos stay loaded. `api` is the shell's ctx.api, kept so the queue
+// never needs the mounted view; `abort` is the running queue's controller and owns it.
 const stores = new Map();
 let view = null;
 
@@ -22,8 +22,8 @@ function storeFor(run) {
   if (!stores.has(run)) {
     stores.set(run, {
       run, exps: new Map(), server: [], loadedServer: false, loadError: null,
-      queue: [], running: false, current: null, abort: null, stopNote: null,
-      plans: new Map(), selected: null, sentThisRun: 0,
+      queue: [], running: false, current: null, abort: null, stopNote: null, api: null,
+      deleting: new Set(), plans: new Map(), selected: null, sentThisRun: 0,
     });
   }
   return stores.get(run);
@@ -47,10 +47,6 @@ function estimate(n) {
   if (n === 0) return "nothing to send";
   const t = secs < 90 ? `about ${Math.max(5, Math.round(secs / 5) * 5)} s` : `about ${Math.round(secs / 60)} min`;
   return `${plural(n, "call")}, ${t} (Vision takes at most ${PER_MINUTE} photos a minute; the server waits when it must)`;
-}
-
-function api(path, opts) {
-  return view.ctx.api(path, opts);
 }
 
 const runPath = (st) => `/runs/${encodeURIComponent(st.run)}`;
@@ -106,15 +102,19 @@ function pending(st) {
   return st.queue.filter((q) => q.state === "queued");
 }
 
+// One loop per run. Its AbortController is made before anything is encoded and is the
+// loop's ownership token: Cancel aborts it and hands the store back at once, and a loop
+// that no longer owns the store cleans up only its own item.
 async function runQueue(st) {
   if (st.running) return;
-  st.running = true; st.stopNote = null;
+  const ac = new AbortController(), api = st.api;
+  st.running = true; st.abort = ac; st.stopNote = null;
   refresh();
   const tick = setInterval(() => { if (view && view.st === st) renderQueue(); }, 1000);
   try {
     for (;;) {
-      if (!st.running) break;
-      const item = st.queue.find((q) => q.state === "queued");
+      if (ac.signal.aborted) break;
+      const item = st.queue.find((q) => q.state === "queued" && !st.deleting.has(q.expId));
       if (!item) break;
       if (!item.force && hasResult(st, item.expId, item.name)) { item.state = "skipped"; continue; }
       const exp = st.exps.get(item.expId);
@@ -122,30 +122,31 @@ async function runQueue(st) {
       item.state = "sending"; item.startedAt = Date.now(); st.current = item;
       refresh();
       try {
-        const res = await sendVariant(st, exp, item);
+        const res = await sendVariant(st, exp, item, api, ac.signal);
         item.state = "done"; item.finishedAt = Date.now(); st.sentThisRun++;
         mergeResult(st, exp, res);
       } catch (e) {
-        if (e.name === "AbortError") { item.state = "cancelled"; break; }
+        if (ac.signal.aborted) { item.state = "cancelled"; item.finishedAt = Date.now(); break; }
         item.state = "failed"; item.error = e.message || String(e); item.finishedAt = Date.now();
         st.stopNote = `Stopped after a failed call: ${item.error}. Nothing after it was sent. Fix the cause and press Send again.`;
         break;
       } finally {
-        st.current = null; st.abort = null;
+        if (st.abort === ac) st.current = null;
       }
       refresh();
     }
   } finally {
     clearInterval(tick);
-    st.running = false;
+    if (st.abort === ac) { st.running = false; st.abort = null; st.current = null; }
     refresh();
   }
 }
 
-async function sendVariant(st, exp, item) {
+async function sendVariant(st, exp, item, api, signal) {
   const { img, missing } = applyStack(exp.work, item.steps, exp.regions);
   if (missing.length) throw new Error(`region "${missing.join(", ")}" isn't drawn on this photo`);
   const jpeg = await encodeJpeg(img, SEND_LONG, SEND_QUALITY);
+  if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
   const thumb = thumbDataUrl(img);
   const used = {};
   for (const r of regionsUsed(item.steps)) {
@@ -165,9 +166,7 @@ async function sendVariant(st, exp, item) {
   fd.append("source_name", exp.source_name);
   fd.append("params", JSON.stringify(params));
   if (thumb) fd.append("thumb", thumb);
-  const ac = new AbortController();
-  st.abort = ac;
-  const res = await view.ctx.api(`${runPath(st)}/identify`, { method: "POST", body: fd, signal: ac.signal });
+  const res = await api(`${runPath(st)}/identify`, { method: "POST", body: fd, signal });
   if (!res || typeof res !== "object") throw new Error("empty answer from the server");
   return { ...res, params: res.params || params, thumb: res.thumb || thumb, source_name: res.source_name || exp.source_name };
 }
@@ -179,9 +178,9 @@ function mergeResult(st, exp, res) {
 }
 
 function stopQueue(st) {
-  st.running = false;
-  for (const q of st.queue) if (q.state === "queued") q.state = "cancelled";
   if (st.abort) st.abort.abort();
+  st.abort = null; st.running = false; st.current = null;
+  for (const q of st.queue) if (q.state === "queued") q.state = "cancelled";
   st.stopNote = "Cancelled. A call that had already reached Vision may still finish on the server; if it does, its result shows up the next time this tab loads.";
   refresh();
 }
@@ -213,6 +212,7 @@ async function addFiles(st, files) {
 function mount(el, ctx) {
   injectStyle("lab-style", LAB_CSS);
   const st = storeFor(ctx.run);
+  st.api = ctx.api;
   view = {
     el, ctx, st, fileErrors: [],
     builder: { steps: [], op: "gray", values: {} },
@@ -715,7 +715,7 @@ function experimentCard(id) {
         h("div", { class: "muted" }, "No result for the original yet: shifts are measured from it, so queue \"original\" too.")),
     h("div", { class: "lab-row" },
       exp && st.selected !== id ? h("button", { class: "btn", onclick: () => { st.selected = id; refresh(true); window.scrollTo({ top: view.secBench.offsetTop - 10, behavior: "smooth" }); } }, "Edit") : null,
-      rows.length ? h("button", { class: "btn danger", disabled: st.running && st.queue.some((q) => q.expId === id && q.state === "sending"), onclick: () => deleteExperiment(id) }, "Delete results") : null));
+      rows.length ? h("button", { class: "btn danger", disabled: st.deleting.has(id) || st.queue.some((q) => q.expId === id && q.state === "sending"), onclick: () => deleteExperiment(id) }, st.deleting.has(id) ? "Deleting…" : "Delete results") : null));
   const flag = selfMatch ? h("div", { class: "warn", style: { margin: "6px 0" } },
     h("b", {}, "Not usable: "),
     `Vision's nearest specimen for ${selfMatch.variants.length > 3 ? `${selfMatch.variants.length} of the variants` : selfMatch.variants.join(", ")} is ${Math.round(selfMatch.similarity * 1000) / 10}% similar, so this photo (or one almost the same) is one of Vision's own reference photos and it matched itself. Its leans don't show what Vision looks at; the experiment is left out of the summary. Use a photo that isn't on iNat or MycoMap as a sequenced record.`) : null;
@@ -791,7 +791,7 @@ function chart(rows, original) {
     if (original && r.name !== "original") s.append(svg("line", { x1: x(oLean), x2: x(r.lean), y1: y, y2: y, class: "seg" }));
     const cls = !r.gateOk || r.weak ? "dot-g" : r.lean < 0.5 ? "dot-a" : r.lean > 0.5 ? "dot-b" : "dot-n";
     s.append(svg("circle", { cx: x(r.lean), cy: y, r: 5, class: cls },
-      svg("title", {}, `${label}: lean ${r.lean.toFixed(2)}${r.shift != null ? `, shift ${fmtSigned(r.shift)}` : ""}${!r.gateOk ? " (not seen as a fungus)" : ""}`)));
+      svg("title", {}, `${label}: lean ${r.lean.toFixed(2)}${r.shift != null ? `, shift ${fmtSigned(r.shift)}` : ""}${r.gate == null ? " (no fungus verdict)" : !r.gateOk ? " (not seen as a fungus)" : ""}`)));
   });
   return s;
 }
@@ -801,16 +801,23 @@ function zoom(src) {
   view.root.append(z);
 }
 
+// While the DELETE is out the queue sends nothing for this experiment (runQueue skips it),
+// so no result can land after the deletion; on failure its queued edits are still there.
 async function deleteExperiment(id) {
   const st = view.st;
   if (!confirm(`Delete every saved result of "${sourceName(st, id)}"? This can't be undone.`)) return;
+  if (st.deleting.has(id) || st.queue.some((q) => q.expId === id && q.state === "sending")) return;
+  st.deleting.add(id);
+  refresh();
   try {
-    await view.ctx.api(`${runPath(st)}/experiments/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await st.api(`${runPath(st)}/experiments/${encodeURIComponent(id)}`, { method: "DELETE" });
     st.server = st.server.filter((e) => e.experiment !== id);
     st.queue = st.queue.filter((q) => q.expId !== id || q.state === "sending");
-    refresh(true);
   } catch (e) {
     alert(`Couldn't delete: ${e.message || e}`);
+  } finally {
+    st.deleting.delete(id);
+    refresh(true);
   }
 }
 
@@ -852,17 +859,17 @@ function renderSummary() {
     s.groups.length ? h("div", { style: { overflowX: "auto" } }, table) : null,
     s.groups.length ? null : h("p", { class: "muted" }, "Nothing to pool yet: a photo counts once it has a result for the original and for at least one edit, and Vision did not match it to itself."),
     h("p", { class: "muted", style: { fontSize: "12px" } },
-      `"Barely" = moved less than 0.05. "Flipped" = Vision's call changed side. Edits after which Vision no longer saw a fungus are not counted in the shift. Variants are compared by name, so the same edit on different photos is pooled.`)));
+      `"Barely" = moved less than 0.05. "Flipped" = Vision's call changed side. Edits after which Vision no longer saw a fungus, or gave no verdict, are not counted in the shift. Variants are compared by name, so the same edit on different photos is pooled.`)));
 }
 
 async function appendToNotes(text) {
   const st = view.st;
-  const cur = await view.ctx.api(`${runPath(st)}/notes`);
+  const cur = await st.api(`${runPath(st)}/notes`);
   const old = (cur && typeof cur.text === "string") ? cur.text : "";
   const stamp = new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC";
   const add = `## Edit lab summary, ${stamp}\n\n${text}\n`;
   const next = old.trim() ? `${old.replace(/\s+$/, "")}\n\n${add}` : add;
-  await view.ctx.api(`${runPath(st)}/notes`, { method: "PUT", body: { text: next } });
+  await st.api(`${runPath(st)}/notes`, { method: "PUT", body: { text: next } });
 }
 
 // keyboard: x / r / e switch the drawing tool while the bench is shown

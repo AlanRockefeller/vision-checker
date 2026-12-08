@@ -6,16 +6,17 @@
 // records; default reference only), tag ("" any, "-" untagged, "*" tagged, or a tag value).
 // Drill-downs (set by clicking a number): label (A|B), right ("1"|"0"), call (A|B: Vision's
 // call), l0, l1 (lean range), user, top (Vision's top name), sub (conifer|hardwood|both|none),
-// after ("1": posted after the training snapshot), month (one month), keys (comma list).
+// after ("1": posted after the training snapshot), month (one month), keys (comma list), tie
+// ("0": leave out records with equal confidence for both names, as the call counts do).
 //
 // Order: page filters, then the observer filters (busiest and both-species are counted on
 // what the page filters leave, as the CLI counts them within the region), then drill-downs.
 import { h } from "./ui.js";
-import { lean, call } from "./stats.js";
+import { lean, call, isTie } from "./stats.js";
 import { MONTHS, epithet } from "./ui.js";
 
 export const PAGE_KEYS = ["split", "side", "lat0", "lat1", "months", "y0", "y1", "busy", "both", "pmin", "pmax", "ref", "tag"];
-export const DRILL_KEYS = ["label", "right", "call", "l0", "l1", "user", "top", "sub", "after", "month", "keys"];
+export const DRILL_KEYS = ["label", "right", "call", "l0", "l1", "user", "top", "sub", "after", "month", "keys", "tie"];
 export const ALL_KEYS = [...PAGE_KEYS, ...DRILL_KEYS];
 
 const num = (v) => (v === undefined || v === null || v === "" || Number.isNaN(Number(v)) ? null : Number(v));
@@ -108,6 +109,7 @@ function drillPass(r, f, snapshot) {
     if (ok !== (f.right === "1")) return false;
   }
   if (f.call && call(r) !== f.call) return false;
+  if (f.tie === "0" && isTie(r)) return false;
   const l0 = num(f.l0), l1 = num(f.l1);
   if (l0 !== null || l1 !== null) {
     const l = lean(r);
@@ -150,6 +152,7 @@ export function describe(f, species) {
   if (f.right) out.push({ keys: ["right"], text: f.right === "1" ? "Vision right" : "Vision wrong" });
   if (f.call) out.push({ keys: ["call"], text: `Vision leans ${name(f.call)}` });
   if (f.l0 || f.l1) out.push({ keys: ["l0", "l1"], text: `${B}'s share ${Math.round(100 * (num(f.l0) ?? 0))}–${Math.round(100 * (num(f.l1) ?? 1))}%` });
+  if (f.tie === "0") out.push({ keys: ["tie"], text: "no ties" });
   if (f.user) out.push({ keys: ["user"], text: `observer ${f.user}` });
   if (f.top) out.push({ keys: ["top"], text: `top name ${f.top}` });
   if (f.sub) out.push({ keys: ["sub"], text: `tree words: ${f.sub}` });

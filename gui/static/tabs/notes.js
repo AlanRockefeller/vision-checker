@@ -2,7 +2,8 @@
 import { h, clear, debounce, errorCard, when, epithet, leanBar, leanWords, labelMark } from "../ui.js";
 import { lean, isRight } from "../stats.js";
 
-let saver = null;
+let closer = null, mounts = 0;
+const drafts = new Map();   // run -> text not yet saved when its Notes tab closed (kept across tab switches)
 
 const TEMPLATE = (A, B) => `# ${A} vs ${B}: what tells them apart?
 
@@ -19,8 +20,10 @@ export default {
   title: "Notes",
   async mount(el, ctx) {
     const R = `/runs/${encodeURIComponent(ctx.run)}/notes`;
+    const my = ++mounts;   // a newer mount (or unmount) makes this one stale
     let notes;
-    try { notes = await ctx.api(R); } catch (e) { el.append(errorCard("Could not read the notes", e)); return; }
+    try { notes = await ctx.api(R); } catch (e) { if (my === mounts) el.append(errorCard("Could not read the notes", e)); return; }
+    if (my !== mounts) return;
     let rowsByKey = new Map();
     ctx.rows().then((d) => { rowsByKey = new Map(d.rows.map((r) => [r.key, r])); drawPins(); }).catch(() => {});
     const [A, B] = ctx.species;
@@ -29,26 +32,34 @@ export default {
     ta.value = (notes && notes.text) || "";
     const state = h("span", { class: "small muted" }, notes && notes.saved ? `saved ${when(notes.saved)}` : "not saved yet");
     let lastSaved = ta.value;
-    let failed = false;
+    let failed = false, saving = false, again = false, alive = true;
+    const draft = drafts.get(ctx.run);
+    if (draft != null && draft !== lastSaved) { ta.value = draft; failed = true; state.textContent = "unsaved draft restored, saving…"; }
 
     const save = async () => {
+      if (saving) { again = true; return; }   // one PUT at a time; re-check once it lands
       const text = ta.value;
       if (text === lastSaved && !failed) return;
+      saving = true;
       state.textContent = "saving…";
       try {
         const r = await ctx.api(R, { method: "PUT", body: { text } });
         lastSaved = text;
         failed = false;
+        if (drafts.get(ctx.run) === text) drafts.delete(ctx.run);
         state.textContent = `saved ${when(r && r.saved) || "just now"}`;
         state.className = "small muted";
       } catch (e) {
         failed = true;
         state.textContent = `NOT saved: ${e.message} (will retry)`;
         state.className = "small error";
-        setTimeout(() => saver && saver(), 5000);
+        setTimeout(() => { if (alive) saver(); }, 5000);
+      } finally {
+        saving = false;
+        if (again) { again = false; if (!failed) save(); }
       }
     };
-    saver = debounce(save, 900);
+    const saver = debounce(save, 900);
     ta.addEventListener("input", () => { state.textContent = "editing…"; saver(); drawPins(); });
     ta.addEventListener("blur", () => saver.flush());
     window.addEventListener("beforeunload", beforeUnload);
@@ -58,7 +69,13 @@ export default {
         e.preventDefault();
       }
     }
-    unhook = () => window.removeEventListener("beforeunload", beforeUnload);
+    closer = () => {
+      alive = false;
+      saver.flush();
+      if (failed) save();
+      if (ta.value !== lastSaved || failed) drafts.set(ctx.run, ta.value);
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
 
     const pins = h("div");
     function drawPins() {
@@ -87,13 +104,11 @@ export default {
         ta),
       h("div", { class: "card" }, pins)));
     drawPins();
+    if (failed) save();
   },
   unmount() {
-    if (saver) saver.flush();
-    saver = null;
-    if (unhook) unhook();
-    unhook = null;
+    mounts++;
+    if (closer) closer();
+    closer = null;
   },
 };
-
-let unhook = null;

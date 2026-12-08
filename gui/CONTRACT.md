@@ -101,10 +101,14 @@ Start: `./vision_checker.py gui` (or `python3 gui/server.py`), then http://127.0
 
 - `GET|PUT /api/runs/{run}/views` → `{"inat_123": {"0": "cap", "2": "gills"}, …}`
   (`views.json`). View names are the page's business; the server stores strings.
+  `POST` merges a patch `{key: {"i": view|null}}` into the file and answers the merged file.
 - `GET|PUT /api/runs/{run}/notes` → `{"text": "markdown…", "saved": iso}` (`notes.md`).
+- `POST /api/runs/{run}/notes/pin` `{"key", "line"}` → `{"text", "saved", "already"}`.
 - `GET /api/runs/{run}/quiz` → `[Session]`; `POST` appends a Session, `{"who", "phase",
   "started", "answers": [{"key", "label", "said", "ms"}], …}` (`quiz.json`; the server
-  stores whatever object it is given, adding `"id"` and `"saved"`).
+  stores whatever object it is given, adding `"id"` and `"saved"`). The page may send its own
+  `"id"` (`YYYYMMDD-HHMMSS-hex`, 6-32 hex digits): a POST whose id is already stored answers
+  the stored session and appends nothing, so a retry is safe; a malformed id gets 400.
 
 ### The edit lab
 
@@ -113,10 +117,12 @@ Start: `./vision_checker.py gui` (or `python3 gui/server.py`), then http://127.0
   `variant` (e.g. `original`, `grayscale`, `blur-8`, `crop-cap`), `source_name` (the file's
   name, for the record only), `params` (JSON string describing the edit).
   The server forwards the photos to Vision `POST /identify` with `top_k=10`, no place, no
-  date, and answers
+  date, and `model=<run.json model.id>` when the run has one (as `collect` does; a malformed
+  id there gets 409), and answers
   `{"experiment", "variant", "p_a", "p_b", "lean", "top5": [{"name","confidence","score"}],
   "gate": verdict, "answer": {…}|null, "max_similarity": float,
-  "self_match": bool, "nearest": [{"name","similarity","record_url"}], "at": iso}`.
+  "self_match": bool, "nearest": [{"name","similarity","record_url"}], "at": iso,
+  "model": {"id", "label", "name", "version"}}` (`model` is absent on results saved before it).
   `self_match` is true when the best specimen similarity is ≥ 0.97: the photo is probably
   one of Vision's own reference photos, so the answer is that record matching itself.
   The result is appended to `experiments.json` (no image bytes are stored; the page may
@@ -159,6 +165,9 @@ Everything the contract lists is there under its contract name; these are additi
 - `run`, `species: [A, B]` (full names; `[null, null]` before the run list loads), `params`
   (the hash's parameters other than `run` and `tab`, all strings), `api`, `rows()`,
   `invalidate()`, `go(tabId, params)`, `stats` as the contract says.
+- `signal` (an `AbortSignal`, aborted when the shell leaves this mount) and `alive()`. A
+  tab checks `ctx.alive()` after each await before drawing, adding listeners or opening a
+  dialog; `setParams` does nothing on a dead ctx.
 - `go(tabId, params)` keeps the current run; pass `params.run` to switch run. Going to the
   same hash re-mounts the tab.
 - `setParams(params)`: replace the tab's hash parameters (e.g. filters) *without*
@@ -171,11 +180,13 @@ Everything the contract lists is there under its contract name; these are additi
   shell calls `unmount()` before mounting the next tab. Tabs other than `runs` are only
   mounted when a run is chosen.
 - The shell fires `window` event `vc:job-finished` (`detail: {run, job}`) when a run's job
-  stops, and has already dropped that run's cached rows.
+  is not running and its started/state/finished differs from the last poll (so also a job
+  that ran entirely between polls), and has already dropped that run's cached rows.
 
 **`stats.js`** (named exports, and a default export with all of them):
-`lean(r)`, `isRight(r)` (A: `p_a > p_b`, B: `p_b > p_a`), `call(r)` (`"B"` if `p_b > p_a`
-else `"A"`, as the CLI's "what a call is worth"), `auc(rows)` (null without both labels),
+`lean(r)`, `isRight(r)` (A: `p_a > p_b`, B: `p_b > p_a`), `call(r)` (`"B"` if `p_b > p_a`,
+`"A"` if `p_a > p_b`, null on a tie; as the CLI's "what a call is worth", whose `calls`
+counts leave ties out), `auc(rows)` (null without both labels),
 `aucCI(rows, {n=1000, seed=1})` → `[lo, hi]`, `score(rows, {ci=true})` →
 `{aRight, aN, bRight, bN, balanced, auc, ci, calls: {A: {n, right}, B: {n, right}}, n}`,
 `scoreAt(rows, t)` (Vision calls B when lean > t), `bestThreshold(rows)` (the `scoreAt` with the
@@ -193,7 +204,8 @@ species)` → `{text, cls, title}`, `debounce(fn, ms)` (with `.flush()`), `shuff
 `errorCard(title, err)`, `pctText(n, m)`, `fmt2(v)`, `MONTHS`, `when(iso)`.
 
 **`filters.js`**: the report's and gallery's record filters (`parse(params)`, `apply(rows, f,
-{snapshot})`, `filterBar`, `chips`, `toParams`); keys listed at the top of the file.
+{snapshot})`, `filterBar`, `chips`, `toParams`); keys listed at the top of the file. Drill key `tie=0` leaves out records
+with `p_a == p_b`; `call=A|B` excludes ties too.
 
 **`style.css`**, besides the contract's classes:
 - Colours as CSS variables: `--a`, `--a-soft`, `--b`, `--b-soft` (A blue, B orange, both
@@ -268,7 +280,8 @@ walk, `known` = `labels.json` entries labelled A / B. For `meta`: `asked` = iNat
 requested so far, `queued` = ids left, `known` as for collect. `log` holds the CLI's own
 lines. `POST …/job/cancel` → the Job; it may still say `running` until the current call
 returns (it waits up to 0.5 s), then `cancelled`. Waits on 429 / 502 / 503 are cut short by
-a cancel; the record being asked when cancelled is not cached and is asked next time.
+a cancel; a record cancelled while waiting is not cached and is asked next time, but a call
+already sent finishes, and its answer is cached (the next collect reuses it).
 404 when the run has had no job since the server started. A collect with no seeds ends
 `failed`, its last log line `No seeds: …`. Collect needs the token (503 before starting).
 
@@ -312,12 +325,17 @@ than A / B). `specimens` is Vision's top-level list.
 
 **Views.** Checked on PUT: keys like `inat_123` / `mo_123`, each an object of photo-index
 strings (`"0"`–`"999"`) → a string of at most 200 characters. PUT replaces the file and
-answers what was stored.
+answers what was stored; POST merges a patch under the file lock (same checks, but a value
+may be null, which removes that tag; a record left with no tags is dropped), so two pages
+tagging the same run don't undo each other.
 
 **Notes.** `PUT {"text"}` → `{"text", "saved"}`; `saved` is the file's time (UTC ISO);
-`GET` before any save → `{"text": "", "saved": null}`.
+`GET` before any save → `{"text": "", "saved": null}`. `POST …/notes/pin` appends one line
+(at most 2000 characters) under `## Pinned records`, adding the heading if missing, under
+the file lock; a key already in the notes is not pinned again (`already: true`).
 
-**Quiz.** `id` is `YYYYMMDD-HHMMSS-xxxxxx` (local time plus random hex), `saved` UTC ISO.
+**Quiz.** `id` is `YYYYMMDD-HHMMSS-xxxxxx` (local time plus random hex), made by the page
+when the session begins, or by the server if absent; `saved` UTC ISO.
 POST answers the stored session.
 
 **Identify.**
@@ -369,7 +387,9 @@ file's SHA-256, so dropping the same file again reattaches it to its saved resul
 `lighter-30`, `blur-light|medium|heavy` = sigma 2/5/12 px at 1024, `pixelate-8`,
 `crop-cap`, `hide-cap`, `cap-only`, `mushroom-only`, `background-only`; stacked steps
 joined by `--`, e.g. `crop-cap--grayscale`), so the same edit on different photos has the
-same name and the summary pools by name. `params` = `{steps: [{op, …}], description,
+same name and the summary pools by name. A step on a region other than
+mushroom/cap/gills/stem/base, or a name over 80 characters, gets `+` and 8 hex of a hash of
+the ordered steps (e.g. `crop-ring+90575456`), so different edits never share a name. `params` = `{steps: [{op, …}], description,
 regions: {name: {kind, bbox}}, sent_size, jpeg_quality, source_size}`; `thumb` ≤ 38 KB.
 The page relies on `params` and `thumb` coming back in `GET …/experiments`, as the server
 stores them. It passes `signal` to `ctx.api` so Cancel aborts the waiting request; a call
@@ -379,13 +399,18 @@ already with Vision may still finish and be saved on the server (the page says s
 run in the module, so it keeps sending when another tab is shown. A variant that has a
 result is never queued again except by "Run again". A failed call stops the queue (Send
 retries it). An experiment with any `self_match` is shown as not usable and left out of
-the summary; a variant whose `gate` isn't `fungus` (or whose original's isn't) is shown
-but not counted in shifts. Shift = variant lean − original lean (latest result of each).
+the summary; a variant whose `gate` isn't `fungus` (or whose original's isn't),
+including a missing verdict (null), is shown but not counted in shifts. Cancel also stops
+an edit still being encoded: nothing is sent after Cancel. The queue sends nothing for an
+experiment while its delete is pending. Shift = variant lean − original lean (latest result of each).
 "Copy summary to notes" does `GET …/notes`, then `PUT` with the old text plus a new
 `## Edit lab summary, <UTC time>` section: it never replaces what is there (a save made in
 the Notes tab between the GET and the PUT would be lost; the two are a second apart).
 
-**Quiz.** Sessions are POSTed as `{who, phase: "before"|"after"|"practice", started,
+**Quiz.** Only Vision reference records (`reference: true`) labelled A or B are quizzed.
+With skip-seen on, setup waits for the saved sessions and won't start if they failed to
+load; an After session starts only once the run's notes have loaded and are not empty.
+Sessions are POSTed as `{id, who, phase: "before"|"after"|"practice", started,
 finished, complete, species, planned, settings, split, answers: [{key, label, said:
 "A"|"B"|"?", ms, vision: "A"|"B"|null, lean, photos}], score}`. The before / after /
 practice split is per person and fixed: a record's pool is a hash of

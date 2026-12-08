@@ -20,9 +20,11 @@ export function isRight(r) {
   return r.label === "A" ? r.p_a > r.p_b : r.label === "B" ? r.p_b > r.p_a : false;
 }
 
-// Vision's call as the CLI's "what a call is worth" counts it: B when p_b > p_a, else A.
+// Vision's call as the CLI's "what a call is worth" counts it: the name with more confidence;
+// null for a tie (equal confidence, including neither name listed), which the CLI leaves out.
+export const isTie = (r) => (r.p_a || 0) === (r.p_b || 0);
 export function call(r) {
-  return r.p_b > r.p_a ? "B" : "A";
+  return isTie(r) ? null : (r.p_b || 0) > (r.p_a || 0) ? "B" : "A";
 }
 
 // A small seeded generator (mulberry32). rng(seed)() -> [0, 1).
@@ -95,6 +97,7 @@ export function score(rows, { ci = true } = {}) {
     if (r.label === "A") { aN++; if (r.p_a > r.p_b) aRight++; }
     else { bN++; if (r.p_b > r.p_a) bRight++; }
     const c = call(r);
+    if (!c) continue;
     calls[c].n++;
     if (c === r.label) calls[c].right++;
   }
@@ -105,7 +108,8 @@ export function score(rows, { ci = true } = {}) {
 
 // The same counts with a lean threshold t instead of "more confidence": Vision calls B when
 // lean > t. At t = 0.5 this equals score()'s right counts (except records where neither name
-// is listed, which score() counts wrong for both and this counts as an A call).
+// is listed, which score() counts wrong for both and this counts as an A call). `calls` leaves
+// ties (p_a == p_b) out, as score() and the CLI do.
 export function scoreAt(rows, t) {
   let aRight = 0, aN = 0, bRight = 0, bN = 0;
   const calls = { A: { n: 0, right: 0 }, B: { n: 0, right: 0 } };
@@ -113,6 +117,7 @@ export function scoreAt(rows, t) {
     if (r.label !== "A" && r.label !== "B") continue;
     const c = lean(r) > t ? "B" : "A";
     if (r.label === "A") { aN++; if (c === "A") aRight++; } else { bN++; if (c === "B") bRight++; }
+    if (isTie(r)) continue;
     calls[c].n++;
     if (c === r.label) calls[c].right++;
   }
@@ -120,12 +125,13 @@ export function scoreAt(rows, t) {
 }
 
 // The threshold that maximises balanced accuracy on these rows (tuned on the same records, so
-// optimistic). Tries a cut between every pair of neighbouring lean values; ties broken
-// towards 0.5.
+// optimistic). Tries a cut between every pair of neighbouring lean values, plus 0 and 1 (all
+// A calls); ties broken towards 0.5.
 export function bestThreshold(rows) {
   const vals = [...new Set(rows.map(lean))].sort((x, y) => x - y);
   const cuts = [0];
   for (let i = 0; i + 1 < vals.length; i++) cuts.push((vals[i] + vals[i + 1]) / 2);
+  cuts.push(1);
   let best = null;
   for (const t of cuts) {
     const s = scoreAt(rows, t);
@@ -150,4 +156,4 @@ export function pct(n, m, digits = 0) {
   return m ? `${((100 * n) / m).toFixed(digits)}%` : "n/a";
 }
 
-export default { lean, isRight, call, rng, auc, aucCI, score, scoreAt, bestThreshold, histogram, pct };
+export default { lean, isRight, isTie, call, rng, auc, aucCI, score, scoreAt, bestThreshold, histogram, pct };
