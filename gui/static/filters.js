@@ -5,9 +5,13 @@
 // both species), pmin, pmax (photos), ref ("0" to include records that are not reference
 // records; default reference only), tag ("" any, "-" untagged, "*" tagged, or a tag value).
 // Drill-downs (set by clicking a number): label (A|B), right ("1"|"0"), call (A|B: Vision's
-// call), l0, l1 (lean range), user, top (Vision's top name), sub (conifer|hardwood|both|none),
-// after ("1": posted after the training snapshot), month (one month), keys (comma list), tie
-// ("0": leave out records with equal confidence for both names, as the call counts do).
+// call), l0, l1 (lean range: l0 <= lean < l1, the histogram's bins), gt, le (lean > gt, lean <=
+// le: the two sides of a lean threshold, exactly as stats.callAt cuts them), user, top (Vision's
+// top name), sub (conifer|hardwood|both|none), after ("1": posted after the training snapshot),
+// month (found in one of these months, "6" or "6,7,8"; unlike the page filter `months` it is
+// applied after the observer filters, so it picks records out of the set the report scored),
+// keys (comma list), tie ("0": leave out records with equal confidence for both names, as the
+// call counts do).
 //
 // Order: page filters, then the observer filters (busiest and both-species are counted on
 // what the page filters leave, as the CLI counts them within the region), then drill-downs.
@@ -16,7 +20,7 @@ import { lean, call, isTie } from "./stats.js";
 import { MONTHS, epithet } from "./ui.js";
 
 export const PAGE_KEYS = ["split", "side", "lat0", "lat1", "months", "y0", "y1", "busy", "both", "pmin", "pmax", "ref", "tag"];
-export const DRILL_KEYS = ["label", "right", "call", "l0", "l1", "user", "top", "sub", "after", "month", "keys", "tie"];
+export const DRILL_KEYS = ["label", "right", "call", "l0", "l1", "gt", "le", "user", "top", "sub", "after", "month", "keys", "tie"];
 export const ALL_KEYS = [...PAGE_KEYS, ...DRILL_KEYS];
 
 const num = (v) => (v === undefined || v === null || v === "" || Number.isNaN(Number(v)) ? null : Number(v));
@@ -117,11 +121,14 @@ function drillPass(r, f, snapshot) {
     if (l0 !== null && l < l0) return false;
     if (l1 !== null && (l1 >= 1 ? l > l1 : l >= l1)) return false;
   }
+  const gt = num(f.gt), le = num(f.le);
+  if (gt !== null && !(lean(r) > gt)) return false;
+  if (le !== null && !(lean(r) <= le)) return false;
   if (f.user && r.user !== f.user) return false;
   if (f.top && r.top !== f.top) return false;
   if (f.sub && (r.substrate || "none") !== f.sub) return false;
   if (f.after === "1" && !(snapshot && r.created && r.created > snapshot)) return false;
-  if (f.month && r.month !== Number(f.month)) return false;
+  if (f.month && !monthsOf(f, "month").has(r.month)) return false;
   if (f.keys && !f.keys.split(",").includes(r.key)) return false;
   return true;
 }
@@ -134,6 +141,9 @@ export function apply(rows, f, { snapshot = null, drill = true } = {}) {
   if (drill) out = out.filter((r) => drillPass(r, f, snapshot));
   return out;
 }
+
+// A lean as a percentage, to two decimals at most ("40.02%"), for a threshold that isn't round.
+const share = (v) => `${+(100 * (num(v) ?? 0)).toFixed(2)}%`;
 
 // Short human descriptions of each active filter: [{key(s), text}]
 export function describe(f, species) {
@@ -153,12 +163,14 @@ export function describe(f, species) {
   if (f.right) out.push({ keys: ["right"], text: f.right === "1" ? "Vision right" : "Vision wrong" });
   if (f.call) out.push({ keys: ["call"], text: `Vision leans ${name(f.call)}` });
   if (f.l0 || f.l1) out.push({ keys: ["l0", "l1"], text: `${B}'s share ${Math.round(100 * (num(f.l0) ?? 0))}–${Math.round(100 * (num(f.l1) ?? 1))}%` });
+  if (f.gt) out.push({ keys: ["gt"], text: `${B}'s share above ${share(f.gt)}` });
+  if (f.le) out.push({ keys: ["le"], text: `${B}'s share ${share(f.le)} or less` });
   if (f.tie === "0") out.push({ keys: ["tie"], text: "no ties" });
   if (f.user) out.push({ keys: ["user"], text: `observer ${f.user}` });
   if (f.top) out.push({ keys: ["top"], text: `top name ${f.top}` });
   if (f.sub) out.push({ keys: ["sub"], text: `tree words: ${f.sub}` });
   if (f.after === "1") out.push({ keys: ["after"], text: "posted after the training snapshot" });
-  if (f.month) out.push({ keys: ["month"], text: `found in ${MONTHS[Number(f.month) - 1]}` });
+  if (f.month) out.push({ keys: ["month"], text: `found in ${[...monthsOf(f, "month")].sort((a, b) => a - b).map((m) => MONTHS[m - 1].slice(0, 3)).join(" ") || "no month"}` });
   if (f.keys) out.push({ keys: ["keys"], text: `${f.keys.split(",").length} chosen records` });
   return out;
 }

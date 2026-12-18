@@ -30,6 +30,21 @@ export function rebaseNotes(base, cur, mine) {
   return m.join("\n") + "\n";
 }
 
+// A save was refused because notes.md is no longer `base`: the page's text after taking in the
+// server's (`cur`). `sent` is the text that save carried, `mine` the page's text now (it may
+// have grown since). -> {text, lack: how many server lines had to go at the end}
+export function settleConflict(base, cur, sent, mine) {
+  // The server already has what was sent (a twin of this save landed first: the tab closed
+  // and reopened with the same draft) or the page's very text: nothing to take in.
+  // Rebasing would insert the page's own new lines a second time.
+  if (cur === sent || cur === mine) return { text: mine, lack: 0 };
+  const merged = rebaseNotes(base, cur, mine);
+  if (merged != null) return { text: merged, lack: 0 };
+  const have = new Set(mine.split("\n"));
+  const lack = cur.split("\n").filter((l) => l.trim() && !have.has(l));
+  return { text: lack.length ? `${mine.replace(/\s+$/, "")}\n\n${lack.join("\n")}\n` : mine, lack: lack.length };
+}
+
 const TEMPLATE = (A, B) => `# ${A} vs ${B}: what tells them apart?
 
 ## Hypotheses
@@ -59,6 +74,7 @@ export default {
     const warn = h("span", { class: "small warn" });
     let lastSaved = ta.value;   // the server's text, as far as this page knows: a PUT sends it as base
     let failed = false, saving = false, again = false, alive = true;
+    let sending = null;   // the text of the PUT that is out, if one is
     const draft = drafts.get(ctx.run);
     if (draft != null && draft.text !== lastSaved) { ta.value = draft.text; lastSaved = draft.base; failed = true; state.textContent = "unsaved draft restored, saving…"; }
 
@@ -67,27 +83,29 @@ export default {
       const text = ta.value;
       if (text === lastSaved && !failed) return;
       saving = true;
+      sending = text;
       state.textContent = "saving…";
-      try {
-        const r = await ctx.api(R, { method: "PUT", body: { text, base: lastSaved } });
-        lastSaved = text;
+      const landed = (t, savedAt) => {   // the server has `t`
+        lastSaved = t;
         failed = false;
         const d = drafts.get(ctx.run);   // a live mount's text is newer than any cached draft; a closed one clears only its own
-        if (d && (alive || (d.owner === my && d.text === text))) drafts.delete(ctx.run);
-        else if (d && d.owner === my) d.base = text;   // its draft now grows from what was just saved
-        state.textContent = `saved ${when(r && r.saved) || "just now"}`;
+        if (d && (alive || (d.owner === my && d.text === t))) drafts.delete(ctx.run);
+        else if (d && d.owner === my) d.base = t;   // its draft now grows from what was just saved
+        state.textContent = `saved ${when(savedAt) || "just now"}`;
         state.className = "small muted";
+      };
+      try {
+        const r = await ctx.api(R, { method: "PUT", body: { text, base: lastSaved } });
+        landed(text, r && r.saved);
       } catch (e) {
         if (e.status === 409 && e.data && typeof e.data.text === "string") {   // notes.md changed meanwhile
           const cur = e.data.text, mine = ta.value, { selectionStart: s0, selectionEnd: s1 } = ta;
-          let merged = rebaseNotes(lastSaved, cur, mine);
-          if (merged == null) {
-            const have = new Set(mine.split("\n"));
-            const lack = cur.split("\n").filter((l) => l.trim() && !have.has(l));
-            merged = lack.length ? `${mine.replace(/\s+$/, "")}\n\n${lack.join("\n")}\n` : mine;
-            if (lack.length) warn.textContent = ` notes.md was changed elsewhere; ${lack.length} of its lines missing here were added at the end: check them.`;
-          }
-          lastSaved = cur; ta.value = merged; ta.setSelectionRange(s0, s1); drawPins();
+          // already there: this save (a twin of it landed first) or the page's very text
+          if (cur === text || cur === mine) { landed(cur, e.data.saved); again = true; return; }   // then send anything typed since
+          const { text: merged, lack } = settleConflict(lastSaved, cur, text, mine);
+          if (lack) warn.textContent = ` notes.md was changed elsewhere; ${lack} of its lines missing here were added at the end: check them.`;
+          lastSaved = cur;
+          if (merged !== mine) { ta.value = merged; ta.setSelectionRange(s0, s1); drawPins(); }
           const d = drafts.get(ctx.run);
           if (!alive && d && d.owner === my) drafts.set(ctx.run, { text: merged, base: cur, owner: my });
           failed = false; again = true;   // send the merged text, with the server's as base
@@ -99,6 +117,7 @@ export default {
         setTimeout(() => { if (alive) saver(); }, 5000);
       } finally {
         saving = false;
+        sending = null;
         if (again) { again = false; if (!failed) save(); }
       }
     };
@@ -108,7 +127,11 @@ export default {
     window.addEventListener("beforeunload", beforeUnload);
     function beforeUnload(e) {
       if (ta.value !== lastSaved) {
-        try { fetch("/api" + R, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: ta.value }) }); } catch { /* ignore */ }
+        // Nobody will be here to answer a 409, so the server merges: `merge` has it keep this
+        // text and add what someone else put in notes.md meanwhile (a pin from another tab).
+        // `also` is the save still out, which may land first and is not someone else's.
+        const body = { text: ta.value, base: lastSaved, merge: true, ...(sending != null ? { also: sending } : {}) };
+        try { fetch("/api" + R, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); } catch { /* ignore */ }
         e.preventDefault();
       }
     }

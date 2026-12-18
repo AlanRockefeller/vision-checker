@@ -24,14 +24,16 @@ let flushSave = null;
 // earlier visit's retry can't resend an older tag over a newer one, and only this queue clears
 // the browser backup (when nothing is left unsent). Saves send only the changes (POST merges
 // them into views.json), so another page tagging the same run keeps its tags.
-const saves = new Map();   // run -> {pending, sent, inFlight, later, ui}
+const saves = new Map();   // run -> {pending, sent, inFlight, later, ui, loading, recent}
 function saver(run, api) {
   if (saves.has(run)) return saves.get(run);
   const R = `/runs/${encodeURIComponent(run)}/views`, LS = `vc.views.${run}`;
   let backup = null;
   try { backup = JSON.parse(localStorage.getItem(LS) || "null"); } catch { backup = null; }
-  const st = { pending: backup || {}, sent: null, inFlight: false, ui: null };
-  // pending: what the server may not have yet, key -> {i: view|null}; sent: being sent now
+  const st = { pending: backup || {}, sent: null, inFlight: false, ui: null, loading: 0, recent: [] };
+  // pending: what the server may not have yet, key -> {i: view|null}; sent: being sent now;
+  // loading: mounts still reading views.json; recent: patches the server took meanwhile, which
+  // such a mount's snapshot may or may not hold, so it lays them over it (see mount)
   const show = (text, cls) => { if (st.ui) { st.ui.textContent = text; st.ui.className = `small ${cls}`; } };
   st.keepLocal = () => {
     const all = { ...(st.sent || {}) };
@@ -47,6 +49,7 @@ function saver(run, api) {
     show("saving…", "muted");
     try {
       await api(R, { body: st.sent });
+      if (st.loading) st.recent.push(st.sent);
       st.sent = null;
       show("saved", "muted");
       if (!Object.keys(st.pending).length) { try { localStorage.removeItem(LS); } catch { /* ignore */ } }
@@ -66,27 +69,39 @@ function saver(run, api) {
   return st;
 }
 
+// views.json with patches laid over it in order, each {key: {photo index: view|null}} (null
+// removes a tag), as the server's POST merges them.
+export function overlay(views, patches) {
+  for (const p of patches) for (const [k, m] of Object.entries(p || {})) {
+    views[k] = { ...(views[k] || {}), ...m };
+    for (const [i, v] of Object.entries(m)) if (v === null) delete views[k][i];
+    if (!Object.keys(views[k]).length) delete views[k];
+  }
+  return views;
+}
+
 export default {
   id: "views",
   title: "Views",
   async mount(el, ctx) {
     el.append(h("p", { class: "muted" }, "loading…"));
     const R = `/runs/${encodeURIComponent(ctx.run)}/views`;
-    let data, views;
-    try { [data, views] = await Promise.all([ctx.rows(), ctx.api(R)]); } catch (e) { if (ctx.alive()) { clear(el); el.append(errorCard("Could not load", e)); } return; }
+    const st = saver(ctx.run, ctx.api);
+    let data, views, landed = [];
+    st.loading++;
+    try { [data, views] = await Promise.all([ctx.rows(), ctx.api(R)]); } catch (e) { if (ctx.alive()) { clear(el); el.append(errorCard("Could not load", e)); } return; } finally {
+      landed = st.recent.slice();
+      if (--st.loading === 0) st.recent = [];
+    }
     if (!ctx.alive()) return;   // the user left while loading: no key handler, no saves
-    views = views || {};
     const species = data.species || ctx.species;
     ctx.species = species;
     const [A, B] = species.map(epithet);
 
-    // Tags the server may not have yet (this run's queue, or the browser backup of a previous visit).
-    const st = saver(ctx.run, ctx.api);
-    for (const m0 of [st.sent, st.pending]) for (const [k, m] of Object.entries(m0 || {})) {
-      views[k] = { ...(views[k] || {}), ...m };
-      for (const [i, v] of Object.entries(m)) if (v === null) delete views[k][i];
-      if (!Object.keys(views[k]).length) delete views[k];
-    }
+    // Over the server's copy: tags it took while this mount was reading it (the read may have
+    // been the earlier of the two), then tags it may not have yet (this run's queue, or the
+    // browser backup of a previous visit).
+    views = overlay(views || {}, [...landed, st.sent, st.pending]);
     const saveState = h("span", { class: "small muted" }, "");
     st.ui = saveState;
     flushSave = () => st.later.flush();

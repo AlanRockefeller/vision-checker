@@ -156,7 +156,7 @@ function drawStatus() {
     const m = status.model;
     $status.append(h("span", { title: status.error || (status.vision_ok ? "Vision answered" : "Vision did not answer") },
       h("span", { class: "dot " + (status.vision_ok ? "ok" : "bad") }),
-      m ? `Vision ${m.version}${m.data && m.data.snapshot ? `, trained on records to ${m.data.snapshot}` : ""}` : "Vision: no model",
+      m ? `Vision ${m.version || m.label || m.id || "model"}${m.data && m.data.snapshot ? `, trained on records to ${m.data.snapshot}` : ""}` : "Vision: no model",
       status.error ? h("span", { class: "warn", style: "margin-left:4px" }, status.error) : null));
   } else {
     $status.append(h("span", null, "status…"));

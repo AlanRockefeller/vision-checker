@@ -104,7 +104,10 @@ Start: `./vision_checker.py gui` (or `python3 gui/server.py`), then http://127.0
   `POST` merges a patch `{key: {"i": view|null}}` into the file and answers the merged file.
 - `GET|PUT /api/runs/{run}/notes` → `{"text": "markdown…", "saved": iso}` (`notes.md`).
   `PUT` may send `"base"`, the text the edit started from: if notes.md differs from it the
-  answer is 409 `{"error", "text", "saved"}` with the current notes.
+  answer is 409 `{"error", "text", "saved"}` with the current notes. With `"merge": true`
+  (needs `base`) there is no 409: the text is saved followed by the lines notes.md holds
+  that neither it nor `base` has (what someone else added meanwhile). `"also"` is one more
+  text the page knows may be there, its own save still out; it counts like `base`.
 - `POST /api/runs/{run}/notes/pin` `{"key", "line"}` → `{"text", "saved", "already"}`.
 - `POST /api/runs/{run}/notes/append` `{"text"}` → `{"text", "saved"}`.
 - `GET /api/runs/{run}/quiz` → `[Session]`; `POST` appends a Session, `{"who", "phase",
@@ -126,7 +129,8 @@ Start: `./vision_checker.py gui` (or `python3 gui/server.py`), then http://127.0
   "gate": verdict, "answer": {…}|null, "max_similarity": float,
   "self_match": bool, "nearest": [{"name","similarity","record_url"}], "at": iso,
   "model": {"id", "label", "name", "version"}}` (`model` is absent on results saved before it).
-  A call that started before its experiment was DELETEd (even a 404 DELETE) answers with
+  A call that came in before its experiment was DELETEd (even a 404 DELETE; counted from
+  the request's arrival, before its upload is read) answers with
   `"discarded": true` and is not saved, so a cancelled upload can't bring a deleted
   experiment back.
   `self_match` is true when the best specimen similarity is ≥ 0.97: the photo is probably
@@ -195,7 +199,9 @@ Everything the contract lists is there under its contract name; these are additi
 counts leave ties out), `auc(rows)` (null without both labels),
 `aucCI(rows, {n=1000, seed=1})` → `[lo, hi]`, `score(rows, {ci=true})` →
 `{aRight, aN, bRight, bN, balanced, auc, ci, calls: {A: {n, right}, B: {n, right}}, n}`,
-`scoreAt(rows, t)` (Vision calls B when lean > t), `bestThreshold(rows)` (the `scoreAt` with the
+`callAt(r, t)` (Vision's call at a lean threshold: B when lean > t, else A; at `t = 0.5` it
+is `call(r)`, so a tie is no call there), `scoreAt(rows, t)` (the counts with `callAt`; at 0.5
+exactly `score`'s), `bestThreshold(rows)` (the `scoreAt` with the
 best balanced accuracy, plus `.t`), `histogram(rows, bins=20)` → `{A: [..], B: [..], bins}`,
 `rng(seed)` → a seeded `() => [0,1)` (mulberry32), `pct(n, m)`. Rows may be records or single
 photos: anything with `label`, `p_a`, `p_b`. Checked with node against the CLI's `report.md`.
@@ -211,7 +217,11 @@ species)` → `{text, cls, title}`, `debounce(fn, ms)` (with `.flush()`), `shuff
 
 **`filters.js`**: the report's and gallery's record filters (`parse(params)`, `apply(rows, f,
 {snapshot})`, `filterBar`, `chips`, `toParams`); keys listed at the top of the file. Drill key `tie=0` leaves out records
-with `p_a == p_b`; `call=A|B` excludes ties too.
+with `p_a == p_b`; `call=A|B` excludes ties too. `gt` / `le` are the two sides of a lean
+threshold (`lean > gt`, `lean <= le`), cut exactly as `callAt` cuts them; `l0` / `l1` are the
+histogram's bins (`l0 <= lean < l1`). `month` takes one month or a list (`6,7,8`) and, being a
+drill-down, picks records out of what the page and observer filters leave: the report's
+season rows link with it, so a link shows the records its count scored.
 
 **`style.css`**, besides the contract's classes:
 - Colours as CSS variables: `--a`, `--a-soft`, `--b`, `--b-soft` (A blue, B orange, both
@@ -340,6 +350,8 @@ may be null, which removes that tag; a record left with no tags is dropped), so 
 tagging the same run don't undo each other. The page keeps unsaved tags in one save queue
 per run, across visits to the tab: one POST at a time, a failed patch merged back under
 newer edits, and the browser backup (`vc.views.<run>`) cleared only when nothing is unsent.
+A visit lays over the views.json it read the patches still unsent, and those the server took
+while it was reading (its read may have come first).
 
 **Notes.** `PUT {"text"}` → `{"text", "saved"}`; `saved` is the file's time (UTC ISO);
 `GET` before any save → `{"text": "", "saved": null}`. `POST …/notes/pin` adds one line
@@ -350,7 +362,11 @@ adds the text after a blank line under the lock (not empty, at most 200000 chara
 The Notes page always sends `base`; on a 409, if the server's text is the base plus
 inserted lines (pins, summaries), it puts those lines into the user's text where they
 were and saves again; otherwise it keeps the user's text, adds the server's lines it lacks
-at the end, and says so. The keepalive save on closing the page sends no `base`.
+at the end, and says so. A 409 whose text is what the page sent (a twin of the save landed
+first) or the page's very text is taken as saved, not rebased. The keepalive save on closing
+the page can't answer a 409, so it sends `base`, `merge: true` and, while a save is out, that
+save's text as `also`: the server keeps the page's text and adds at the end what was put in
+notes.md meanwhile.
 
 **Quiz.** `id` is `YYYYMMDD-HHMMSS-xxxxxx` (local time plus random hex), made by the page
 when the session begins, or by the server if absent; `saved` UTC ISO.

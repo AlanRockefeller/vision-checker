@@ -67,6 +67,50 @@ class QuizNotesTest(unittest.TestCase):
         self.assertEqual(self.j("PUT", "/api/runs/r1/notes", {"text": "z", "base": cur})["text"], "z")
         self.assertEqual(self.j("PUT", "/api/runs/r1/notes", {"text": "y"})["text"], "y")   # no base: as before
 
+    def test_closing_save_merges_instead_of_losing_a_pin(self):
+        # the page's last save, sent as it closes: nobody is left to answer a 409
+        self.j("PUT", "/api/runs/r1/notes", {"text": "# N\nold line\n", "base": ""})
+        pinned = self.j("POST", "/api/runs/r1/notes/pin", {"key": "inat_2", "line": "- inat_2"})["text"]
+        out = self.j("PUT", "/api/runs/r1/notes", {"text": "# N\nnew line\n", "base": "# N\nold line\n", "merge": True})
+        self.assertEqual(out["text"], "# N\nnew line\n\n## Pinned records\n- inat_2\n")   # the pin kept, the deleted line not brought back
+        self.assertEqual(self.j("GET", "/api/runs/r1/notes")["text"], out["text"])
+        self.assertNotEqual(pinned, out["text"])
+        # nothing changed elsewhere: a plain write
+        self.assertEqual(self.j("PUT", "/api/runs/r1/notes", {"text": "x\n", "base": out["text"], "merge": True})["text"], "x\n")
+        # the file holds the page's own save that was still out (`also`): not someone else's lines
+        self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhel\n", "base": "x\n"})
+        out = self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhello\n", "base": "x\n", "also": "x\nhel\n", "merge": True})
+        self.assertEqual(out["text"], "x\nhello\n")
+        # ... and a pin on top of that save is still kept, without the half-typed line
+        self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhel\n"})
+        self.j("POST", "/api/runs/r1/notes/pin", {"key": "mo_3", "line": "- mo_3"})
+        out = self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhello\n", "base": "x\n", "also": "x\nhel\n", "merge": True})
+        self.assertEqual(out["text"], "x\nhello\n\n## Pinned records\n- mo_3\n")
+        for bad in ({"text": "a", "merge": True}, {"text": "a", "base": "x", "merge": "yes"}, {"text": "a", "base": "x", "also": 3}):
+            self.j("PUT", "/api/runs/r1/notes", bad, expect=400)
+
+    def test_identify_deleted_while_its_upload_was_read_is_not_saved(self):
+        app = self.srv.app
+        self.net.upload_answer = ts.answer(0.2, 0.6, 1, gate={"verdict": "fungus", "left_out": []})
+        body, h = ts.ServerTest.multipart(self, {"experiment": "exp-1", "variant": "original"}, [("photos", "a.png", ts.png())])
+        self.assertEqual(self.req("POST", "/api/runs/r1/identify", raw=body, headers=h)[0], 200)
+        real = ts.server.parse_multipart
+
+        def slow(*a, **k):   # the DELETE lands while the upload is still being read and parsed
+            app.delete_experiment("r1", "exp-1")
+            return real(*a, **k)
+        ts.server.parse_multipart = slow
+        try:
+            status, _, data = self.req("POST", "/api/runs/r1/identify", raw=body, headers=h)
+        finally:
+            ts.server.parse_multipart = real
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(data)["discarded"])
+        self.assertEqual(self.j("GET", "/api/runs/r1/experiments"), [])
+        # a call that comes in after the deletion is saved again
+        self.assertNotIn("discarded", json.loads(self.req("POST", "/api/runs/r1/identify", raw=body, headers=h)[2]))
+        self.assertEqual(len(self.j("GET", "/api/runs/r1/experiments")), 1)
+
     def test_identify_out_during_delete_is_not_saved(self):
         app = self.srv.app
         self.net.upload_answer = ts.answer(0.2, 0.6, 1, gate={"verdict": "fungus", "left_out": []})
