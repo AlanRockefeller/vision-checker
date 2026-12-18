@@ -83,12 +83,13 @@ def write_json(path, obj):
 
 def merge_notes(text, cur, *known):
     """`text`, then the lines of `cur` (notes.md as it is now) that neither `text` nor any of
-    `known` (the texts the page had seen) holds: what someone else added meanwhile, a pin or a
-    lab summary. For a save nobody is left to answer a 409 for (the page is closing): the
-    page's text is kept whole and nothing added elsewhere is lost, though it lands at the end."""
+    `known` (lists of lines the page had seen and dropped) holds: what someone else added
+    meanwhile, a pin or a lab summary. For a save nobody is left to answer a 409 for (the page
+    is closing): the page's text is kept whole and nothing added elsewhere is lost, though it
+    lands at the end."""
     seen = set(text.split("\n"))
     for k in known:
-        seen.update(k.split("\n"))
+        seen.update(k)
     lack = [line for line in cur.split("\n") if line.strip() and line not in seen]
     return text.rstrip() + "\n\n" + "\n".join(lack) + "\n" if lack else text
 
@@ -793,18 +794,19 @@ class App:
         base = body.get("base")   # the text this edit started from; a changed file is a 409
         if base is not None and not isinstance(base, str):
             raise ApiError(400, "base must be the text the edit started from")
-        also = body.get("also")   # another text the page knows may be there: its own save still out
-        if also is not None and not isinstance(also, str):
-            raise ApiError(400, "also must be text")
-        merge = body.get("merge", False)   # on a changed file, merge here instead of a 409
-        if not isinstance(merge, bool) or (merge and base is None):
-            raise ApiError(400, "merge is true or false, and needs base")
+        # merge: never a 409 (the page is closing, nobody would answer it). The text is kept and
+        # the lines notes.md holds that the page never saw are added; gone: lines it saw and dropped
+        merge, gone = body.get("merge", False), body.get("gone", [])
+        if not isinstance(merge, bool):
+            raise ApiError(400, "merge is true or false")
+        if not isinstance(gone, list) or not all(isinstance(g, str) for g in gone) or (gone and not merge):
+            raise ApiError(400, "gone is a list of lines, with merge")
         with self.file_lock:
             cur = self.get_notes(name)
-            if base is not None and cur["text"] not in (base, also):
-                if not merge:
-                    raise ApiError(409, "notes.md changed since this edit started", cur)
-                text = merge_notes(text, cur["text"], base, also or "")
+            if merge:
+                text = merge_notes(text, cur["text"], gone, (base or "").split("\n"))
+            elif base is not None and cur["text"] != base:
+                raise ApiError(409, "notes.md changed since this edit started", cur)
             write_atomic(os.path.join(d, "notes.md"), text)
         return self.get_notes(name)
 

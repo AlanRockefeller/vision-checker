@@ -5,8 +5,9 @@
 // both species), pmin, pmax (photos), ref ("0" to include records that are not reference
 // records; default reference only), tag ("" any, "-" untagged, "*" tagged, or a tag value).
 // Drill-downs (set by clicking a number): label (A|B), right ("1"|"0"), call (A|B: Vision's
-// call), l0, l1 (lean range: l0 <= lean < l1, the histogram's bins), gt, le (lean > gt, lean <=
-// le: the two sides of a lean threshold, exactly as stats.callAt cuts them), user, top (Vision's
+// call), l0, l1 (lean range: l0 <= lean < l1, the histogram's bins; l1 = 1 includes a lean of 1),
+// gt, le (lean > gt, lean <= le: the two sides of a lean threshold as stats.callAt cuts them at
+// any threshold but 0.5, where a tie is no call: there `call` is the key to use), user, top (Vision's
 // top name), sub (conifer|hardwood|both|none), after ("1": posted after the training snapshot),
 // month (found in one of these months, "6" or "6,7,8"; unlike the page filter `months` it is
 // applied after the observer filters, so it picks records out of the set the report scored),

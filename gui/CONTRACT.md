@@ -105,9 +105,10 @@ Start: `./vision_checker.py gui` (or `python3 gui/server.py`), then http://127.0
 - `GET|PUT /api/runs/{run}/notes` → `{"text": "markdown…", "saved": iso}` (`notes.md`).
   `PUT` may send `"base"`, the text the edit started from: if notes.md differs from it the
   answer is 409 `{"error", "text", "saved"}` with the current notes. With `"merge": true`
-  (needs `base`) there is no 409: the text is saved followed by the lines notes.md holds
-  that neither it nor `base` has (what someone else added meanwhile). `"also"` is one more
-  text the page knows may be there, its own save still out; it counts like `base`.
+  there is never a 409: the text is saved, followed by the lines notes.md holds that the
+  page never saw (what someone else added meanwhile). `"gone"`, a list of lines, names
+  those the page did see and dropped, so they are not brought back; the lines of `base`,
+  if sent, count as seen too.
 - `POST /api/runs/{run}/notes/pin` `{"key", "line"}` → `{"text", "saved", "already"}`.
 - `POST /api/runs/{run}/notes/append` `{"text"}` → `{"text", "saved"}`.
 - `GET /api/runs/{run}/quiz` → `[Session]`; `POST` appends a Session, `{"who", "phase",
@@ -218,8 +219,12 @@ species)` → `{text, cls, title}`, `debounce(fn, ms)` (with `.flush()`), `shuff
 **`filters.js`**: the report's and gallery's record filters (`parse(params)`, `apply(rows, f,
 {snapshot})`, `filterBar`, `chips`, `toParams`); keys listed at the top of the file. Drill key `tie=0` leaves out records
 with `p_a == p_b`; `call=A|B` excludes ties too. `gt` / `le` are the two sides of a lean
-threshold (`lean > gt`, `lean <= le`), cut exactly as `callAt` cuts them; `l0` / `l1` are the
-histogram's bins (`l0 <= lean < l1`). `month` takes one month or a list (`6,7,8`) and, being a
+threshold (`lean > gt`, `lean <= le`), the cut `callAt` makes at any threshold but 0.5. They
+know nothing of ties: a tie has a lean of 0.5, so `le=0.5` keeps it although `callAt(r, 0.5)`
+is no call. The report therefore links a 50% call count with `call=A|B`, and any other with
+`gt` / `le` plus `tie=0` (call counts leave ties out). `l0` / `l1` are the histogram's bins
+(`l0 <= lean < l1`, except that `l1 = 1` includes a lean of 1: the last bin is closed).
+`month` takes one month or a list (`6,7,8`) and, being a
 drill-down, picks records out of what the page and observer filters leave: the report's
 season rows link with it, so a link shows the records its count scored.
 
@@ -351,7 +356,8 @@ tagging the same run don't undo each other. The page keeps unsaved tags in one s
 per run, across visits to the tab: one POST at a time, a failed patch merged back under
 newer edits, and the browser backup (`vc.views.<run>`) cleared only when nothing is unsent.
 A visit lays over the views.json it read the patches still unsent, and those the server took
-while it was reading (its read may have come first).
+after it began reading (its read may have come first); patches taken before that are in
+what it read.
 
 **Notes.** `PUT {"text"}` → `{"text", "saved"}`; `saved` is the file's time (UTC ISO);
 `GET` before any save → `{"text": "", "saved": null}`. `POST …/notes/pin` adds one line
@@ -364,9 +370,13 @@ inserted lines (pins, summaries), it puts those lines into the user's text where
 were and saves again; otherwise it keeps the user's text, adds the server's lines it lacks
 at the end, and says so. A 409 whose text is what the page sent (a twin of the save landed
 first) or the page's very text is taken as saved, not rebased. The keepalive save on closing
-the page can't answer a 409, so it sends `base`, `merge: true` and, while a save is out, that
-save's text as `also`: the server keeps the page's text and adds at the end what was put in
-notes.md meanwhile.
+the page can't answer a 409, so it sends `merge: true` with `gone`: the lines of the last
+saved text, and of a save still out, that the page's text no longer has. The server keeps
+the page's text and adds at the end what was put in notes.md meanwhile. Sending those
+lines and not the texts keeps the body near the size of the notes (a keepalive request
+carries 64 KiB at most); over 60,000 bytes the text goes alone and replaces notes.md. If the
+user then stays on the page, its next save is refused with what the closing save left;
+the page rebases from the closing save's text, so its own lines are not put in twice.
 
 **Quiz.** `id` is `YYYYMMDD-HHMMSS-xxxxxx` (local time plus random hex), made by the page
 when the session begins, or by the server if absent; `saved` UTC ISO.

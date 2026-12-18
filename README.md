@@ -148,7 +148,9 @@ Limits of the GUI:
   overlaps a pin or an edit-lab summary is merged rather than overwritten. The last save,
   sent as the page closes, is merged by the server: your text is kept whole, and a pin made
   in another browser tab in that last second is kept too, at the end of the notes rather
-  than in its section.
+  than in its section. A browser sends at most 64 KiB that way: notes near that size are
+  sent without the merge, and larger ones lose what was typed in the last second before
+  closing (the regular save runs 0.9 s after you stop typing).
 - **Edit-lab results for custom regions saved before 2026-12-07** have older variant names
   and don't pool with new results for the same edit.
 - **Some parts that talk to Vision have been tested only against fakes**: `collect` from

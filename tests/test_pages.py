@@ -129,6 +129,34 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(sorted(out["pin"]["text"].split("\n")), sorted("# Notes\nhello\n- inat_2\n".split("\n")))   # a real insertion is still taken in
         self.assertEqual(out["apart"], {"text": "a\nb\nc\n\nz\n", "lack": 1})
 
+    def test_closing_save_stays_small_and_is_recognised_if_the_user_stays(self):
+        out = self.js("""
+            import { closingSave, settleConflict, KEEPALIVE_MAX } from "./static/tabs/notes.js";
+            const bytes = (o) => new TextEncoder().encode(JSON.stringify(o)).length;
+            const lines = (n, w) => Array.from({length: n}, (_, i) => `${w} line ${i} ` + "x".repeat(60)).join("\\n") + "\\n";
+            const base = lines(330, "kept"), sending = base + "typed, half\\n", text = base + "typed, half way\\n";   // about 24 KB each
+            const big = closingSave(text, base, sending);
+            const huge = closingSave(lines(1000, "é"), base);   // over the limit whatever is left out
+            // the user closed, the server merged a pin in, and the user stayed: the next save's 409
+            const b0 = "# N\\n", mine = "# N\\nmine\\n", cur = "# N\\nmine\\n\\n## Pinned records\\n- inat_2\\n";
+            console.log(JSON.stringify({
+              small: closingSave("a\\nnew\\n", "a\\nold\\n\\n", "a\\nne\\n"),
+              bigBytes: bytes(big), textBytes: bytes({text}), bigGone: big.gone, naive: bytes({text, base, also: sending}),
+              max: KEEPALIVE_MAX, hugeKeys: Object.keys(huge),
+              stayed: settleConflict(b0, cur, mine, mine, mine), without: settleConflict(b0, cur, mine, mine),
+              typed: settleConflict(b0, cur, mine + "more\\n", mine + "more\\n", mine),
+            }));
+        """)
+        self.assertEqual(out["small"], {"text": "a\nnew\n", "merge": True, "gone": ["old", "ne"]})
+        self.assertEqual(out["bigGone"], ["typed, half"])
+        self.assertLess(out["bigBytes"], out["textBytes"] + 200)      # the text plus a little, not three texts
+        self.assertGreater(out["naive"], 65536)                        # what sending base and the save out would cost
+        self.assertLess(out["bigBytes"], out["max"])
+        self.assertEqual(out["hugeKeys"], ["text"])
+        self.assertEqual(out["stayed"], {"text": "# N\nmine\n\n## Pinned records\n- inat_2\n", "lack": 0})
+        self.assertEqual(out["without"]["text"].count("mine"), 2)      # rebased from the old base, the page's line doubles
+        self.assertEqual(out["typed"], {"text": "# N\nmine\nmore\n\n## Pinned records\n- inat_2\n", "lack": 0})
+
     def test_tags_saved_while_the_views_tab_loads_stay_on_its_snapshot(self):
         out = self.js("""
             import { overlay } from "./static/tabs/views.js";

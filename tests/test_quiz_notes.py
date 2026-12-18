@@ -71,23 +71,28 @@ class QuizNotesTest(unittest.TestCase):
         # the page's last save, sent as it closes: nobody is left to answer a 409
         self.j("PUT", "/api/runs/r1/notes", {"text": "# N\nold line\n", "base": ""})
         pinned = self.j("POST", "/api/runs/r1/notes/pin", {"key": "inat_2", "line": "- inat_2"})["text"]
-        out = self.j("PUT", "/api/runs/r1/notes", {"text": "# N\nnew line\n", "base": "# N\nold line\n", "merge": True})
+        out = self.j("PUT", "/api/runs/r1/notes", {"text": "# N\nnew line\n", "merge": True, "gone": ["old line"]})
         self.assertEqual(out["text"], "# N\nnew line\n\n## Pinned records\n- inat_2\n")   # the pin kept, the deleted line not brought back
         self.assertEqual(self.j("GET", "/api/runs/r1/notes")["text"], out["text"])
         self.assertNotEqual(pinned, out["text"])
-        # nothing changed elsewhere: a plain write
-        self.assertEqual(self.j("PUT", "/api/runs/r1/notes", {"text": "x\n", "base": out["text"], "merge": True})["text"], "x\n")
-        # the file holds the page's own save that was still out (`also`): not someone else's lines
+        # nothing changed elsewhere: the text as sent, whatever was deleted
+        self.assertEqual(self.j("PUT", "/api/runs/r1/notes", {"text": "x\n", "merge": True, "gone": out["text"].split("\n")})["text"], "x\n")
+        # the file holds the page's own save that was still out: its half-typed line is `gone` too
         self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhel\n", "base": "x\n"})
-        out = self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhello\n", "base": "x\n", "also": "x\nhel\n", "merge": True})
+        out = self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhello\n", "merge": True, "gone": ["hel"]})
         self.assertEqual(out["text"], "x\nhello\n")
         # ... and a pin on top of that save is still kept, without the half-typed line
         self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhel\n"})
         self.j("POST", "/api/runs/r1/notes/pin", {"key": "mo_3", "line": "- mo_3"})
-        out = self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhello\n", "base": "x\n", "also": "x\nhel\n", "merge": True})
+        out = self.j("PUT", "/api/runs/r1/notes", {"text": "x\nhello\n", "merge": True, "gone": ["hel"]})
         self.assertEqual(out["text"], "x\nhello\n\n## Pinned records\n- mo_3\n")
-        for bad in ({"text": "a", "merge": True}, {"text": "a", "base": "x", "merge": "yes"}, {"text": "a", "base": "x", "also": 3}):
+        # a merge is never refused, even with a stale base (whose lines count as seen)
+        out = self.j("PUT", "/api/runs/r1/notes", {"text": "y\n", "base": "x\nhello\n", "merge": True})
+        self.assertEqual(out["text"], "y\n\n## Pinned records\n- mo_3\n")
+        for bad in ({"text": "a", "merge": "yes"}, {"text": "a", "merge": True, "gone": "x"},
+                    {"text": "a", "merge": True, "gone": [3]}, {"text": "a", "gone": ["x"]}):
             self.j("PUT", "/api/runs/r1/notes", bad, expect=400)
+        self.assertEqual(self.j("GET", "/api/runs/r1/notes")["text"], out["text"])
 
     def test_identify_deleted_while_its_upload_was_read_is_not_saved(self):
         app = self.srv.app

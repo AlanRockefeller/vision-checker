@@ -32,8 +32,9 @@ function saver(run, api) {
   try { backup = JSON.parse(localStorage.getItem(LS) || "null"); } catch { backup = null; }
   const st = { pending: backup || {}, sent: null, inFlight: false, ui: null, loading: 0, recent: [] };
   // pending: what the server may not have yet, key -> {i: view|null}; sent: being sent now;
-  // loading: mounts still reading views.json; recent: patches the server took meanwhile, which
-  // such a mount's snapshot may or may not hold, so it lays them over it (see mount)
+  // loading: mounts still reading views.json; recent: patches the server took meanwhile. A
+  // mount's snapshot may or may not hold those taken since it began, so it lays them over it
+  // (see mount); it is emptied when no mount is loading
   const show = (text, cls) => { if (st.ui) { st.ui.textContent = text; st.ui.className = `small ${cls}`; } };
   st.keepLocal = () => {
     const all = { ...(st.sent || {}) };
@@ -88,9 +89,10 @@ export default {
     const R = `/runs/${encodeURIComponent(ctx.run)}/views`;
     const st = saver(ctx.run, ctx.api);
     let data, views, landed = [];
+    const from = st.recent.length;   // only patches the server takes from here on: earlier ones are in what this mount reads
     st.loading++;
     try { [data, views] = await Promise.all([ctx.rows(), ctx.api(R)]); } catch (e) { if (ctx.alive()) { clear(el); el.append(errorCard("Could not load", e)); } return; } finally {
-      landed = st.recent.slice();
+      landed = st.recent.slice(from);
       if (--st.loading === 0) st.recent = [];
     }
     if (!ctx.alive()) return;   // the user left while loading: no key handler, no saves
