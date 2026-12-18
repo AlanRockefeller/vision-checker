@@ -371,12 +371,16 @@ were and saves again; otherwise it keeps the user's text, adds the server's line
 at the end, and says so. A 409 whose text is what the page sent (a twin of the save landed
 first) or the page's very text is taken as saved, not rebased. The keepalive save on closing
 the page can't answer a 409, so it sends `merge: true` with `gone`: the lines of the last
-saved text, and of a save still out, that the page's text no longer has. The server keeps
-the page's text and adds at the end what was put in notes.md meanwhile. Sending those
-lines and not the texts keeps the body near the size of the notes (a keepalive request
-carries 64 KiB at most); over 60,000 bytes the text goes alone and replaces notes.md. If the
-user then stays on the page, its next save is refused with what the closing save left;
-the page rebases from the closing save's text, so its own lines are not put in twice.
+saved text, of a save still out and of earlier closing saves that the page's text no longer
+has. The server keeps the page's text and adds at the end what was put in notes.md
+meanwhile. Sending those lines and not the texts keeps the body near the size of the notes
+(a keepalive request carries 64 KiB at most). Over 60,000 bytes the longest `gone` lines are
+left out until the body fits, never `merge`: such a line, one the user had deleted, comes
+back at the end of the notes, and nobody else's line is lost. Notes whose text alone is over
+the browser's limit are not sent at all. If the user then stays on the page (the browser
+asks), its next save is refused with what the closing save left; the page keeps the texts of
+its closing saves (`closingTexts`) and rebases from them first, so its own lines are not put
+in twice. A save's answer retires only the closing saves sent before that save was.
 
 **Quiz.** `id` is `YYYYMMDD-HHMMSS-xxxxxx` (local time plus random hex), made by the page
 when the session begins, or by the server if absent; `saved` UTC ISO.

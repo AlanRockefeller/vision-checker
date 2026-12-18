@@ -129,22 +129,21 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(sorted(out["pin"]["text"].split("\n")), sorted("# Notes\nhello\n- inat_2\n".split("\n")))   # a real insertion is still taken in
         self.assertEqual(out["apart"], {"text": "a\nb\nc\n\nz\n", "lack": 1})
 
-    def test_closing_save_stays_small_and_is_recognised_if_the_user_stays(self):
+    def test_closing_save_stays_small_and_always_asks_for_the_merge(self):
         out = self.js("""
-            import { closingSave, settleConflict, KEEPALIVE_MAX } from "./static/tabs/notes.js";
+            import { closingSave, KEEPALIVE_MAX } from "./static/tabs/notes.js";
             const bytes = (o) => new TextEncoder().encode(JSON.stringify(o)).length;
             const lines = (n, w) => Array.from({length: n}, (_, i) => `${w} line ${i} ` + "x".repeat(60)).join("\\n") + "\\n";
             const base = lines(330, "kept"), sending = base + "typed, half\\n", text = base + "typed, half way\\n";   // about 24 KB each
-            const big = closingSave(text, base, sending);
-            const huge = closingSave(lines(1000, "é"), base);   // over the limit whatever is left out
-            // the user closed, the server merged a pin in, and the user stayed: the next save's 409
-            const b0 = "# N\\n", mine = "# N\\nmine\\n", cur = "# N\\nmine\\n\\n## Pinned records\\n- inat_2\\n";
+            const big = closingSave(text, [base, sending]);
+            // a 35,000-byte line replaced by 27,000 bytes: the long line can't be sent as gone
+            const long = closingSave("# N\\n" + "n".repeat(27000) + "\\n", ["# N\\n" + "o".repeat(35000) + "\\nshort, deleted\\n"]);
+            const huge = closingSave(lines(1000, "é"), [base]);   // over the limit whatever is left out
             console.log(JSON.stringify({
-              small: closingSave("a\\nnew\\n", "a\\nold\\n\\n", "a\\nne\\n"),
+              small: closingSave("a\\nnew\\n", ["a\\nold\\n\\n", "a\\nne\\n", null]),
               bigBytes: bytes(big), textBytes: bytes({text}), bigGone: big.gone, naive: bytes({text, base, also: sending}),
-              max: KEEPALIVE_MAX, hugeKeys: Object.keys(huge),
-              stayed: settleConflict(b0, cur, mine, mine, mine), without: settleConflict(b0, cur, mine, mine),
-              typed: settleConflict(b0, cur, mine + "more\\n", mine + "more\\n", mine),
+              max: KEEPALIVE_MAX, long: {merge: long.merge, gone: long.gone, bytes: bytes(long)},
+              huge: {merge: huge.merge, gone: huge.gone.length},
             }));
         """)
         self.assertEqual(out["small"], {"text": "a\nnew\n", "merge": True, "gone": ["old", "ne"]})
@@ -152,10 +151,76 @@ class PagesTest(unittest.TestCase):
         self.assertLess(out["bigBytes"], out["textBytes"] + 200)      # the text plus a little, not three texts
         self.assertGreater(out["naive"], 65536)                        # what sending base and the save out would cost
         self.assertLess(out["bigBytes"], out["max"])
-        self.assertEqual(out["hugeKeys"], ["text"])
+        # too big with every dropped line: the longest are left out, the merge never is
+        self.assertEqual(out["long"]["merge"], True)
+        self.assertEqual(out["long"]["gone"], ["short, deleted"])
+        self.assertLess(out["long"]["bytes"], out["max"])
+        self.assertEqual(out["huge"], {"merge": True, "gone": 0})
+
+    def test_closing_save_over_the_limit_still_keeps_a_pin(self):
+        # the body the page sends when `gone` doesn't fit, given to the server's merge
+        import test_server as ts
+        old = "o" * 35000
+        out = self.js("""
+            import { closingSave } from "./static/tabs/notes.js";
+            console.log(JSON.stringify(closingSave("# N\\n" + "n".repeat(27000) + "\\n", ["# N\\n" + "o".repeat(35000) + "\\nshort, deleted\\n"])));
+        """)
+        cur = "# N\n" + old + "\nshort, deleted\n\n## Pinned records\n- inat_2\n"   # a pin landed meanwhile
+        merged = ts.server.merge_notes(out["text"], cur, out["gone"])
+        self.assertTrue(merged.startswith(out["text"].rstrip()))
+        self.assertIn("- inat_2", merged)                 # the pin is kept
+        self.assertNotIn("short, deleted", merged)
+        self.assertIn(old, merged)                        # the price: the long deleted line comes back, at the end
+
+    def test_second_closing_save_does_not_bring_back_the_first(self):
+        # close (stay), type on, close again before any save was answered
+        import test_server as ts
+        out = self.js("""
+            import { closingSave, closingTexts } from "./static/tabs/notes.js";
+            const closed = closingTexts(), saved = "# N\\n";
+            const first = closingSave("# N\\nhello\\n", [saved, null, ...closed.texts()]);
+            closed.add("# N\\nhello\\n");
+            const second = closingSave("# N\\nhello world\\n", [saved, null, ...closed.texts()]);
+            console.log(JSON.stringify({first, second}));
+        """)
+        notes = ts.server.merge_notes(out["first"]["text"], "# N\n", out["first"]["gone"])
+        self.assertEqual(notes, "# N\nhello\n")
+        self.assertEqual(out["second"]["gone"], ["hello"])
+        self.assertEqual(ts.server.merge_notes(out["second"]["text"], notes, out["second"]["gone"]), "# N\nhello world\n")
+
+    def test_staying_after_a_closing_save_does_not_double_the_page_s_lines(self):
+        out = self.js("""
+            import { settleConflict, closingTexts } from "./static/tabs/notes.js";
+            // the user closed, the server merged a pin in, and the user stayed: the next save's 409
+            const b0 = "# N\\n", mine = "# N\\nmine\\n", cur = "# N\\nmine\\n\\n## Pinned records\\n- inat_2\\n";
+            // a save was out when the page closed: its answer must not forget the closing save
+            const closed = closingTexts();
+            closed.add("an older closing save");
+            const mark = closed.mark();          // the save goes out
+            closed.add(mine);                    // the page closes, the user stays
+            closed.retire(mark);                 // the save's answer is in
+            const kept = closed.texts();
+            const later = closed.mark(); closed.retire(later);   // a save sent after the closing one
+            console.log(JSON.stringify({
+              stayed: settleConflict(b0, cur, mine, mine, [mine]), without: settleConflict(b0, cur, mine, mine),
+              typed: settleConflict(b0, cur, mine + "more\\n", mine + "more\\n", [mine]),
+              kept, ordering: settleConflict(b0, cur, mine + "more\\n", mine + "more\\n", kept), after: closed.texts(),
+              // nothing was merged in: notes.md is the closing save's text, the page typed on (no newline yet)
+              same: settleConflict(b0, mine, mine + "mo", mine + "mo", [mine]),
+              // two closing saves, the older one landed
+              older: settleConflict(b0, "# N\\nmi\\n\\n- pin\\n", mine, mine, [mine, "# N\\nmi\\n"]),
+            }));
+        """)
         self.assertEqual(out["stayed"], {"text": "# N\nmine\n\n## Pinned records\n- inat_2\n", "lack": 0})
         self.assertEqual(out["without"]["text"].count("mine"), 2)      # rebased from the old base, the page's line doubles
         self.assertEqual(out["typed"], {"text": "# N\nmine\nmore\n\n## Pinned records\n- inat_2\n", "lack": 0})
+        self.assertEqual(out["kept"], ["# N\nmine\n"])
+        self.assertEqual(out["ordering"], out["typed"])
+        self.assertEqual(out["after"], [])
+        self.assertEqual(out["same"], {"text": "# N\nmine\nmo", "lack": 0})
+        self.assertEqual(out["older"]["lack"], 0)
+        self.assertEqual(out["older"]["text"].count("mi"), 1)
+        self.assertIn("- pin", out["older"]["text"])
 
     def test_tags_saved_while_the_views_tab_loads_stay_on_its_snapshot(self):
         out = self.js("""
