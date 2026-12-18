@@ -393,7 +393,7 @@ async function saveSession() {
   try {
     const res = await v.ctx.api(`/runs/${encodeURIComponent(s.run)}/quiz`, { method: "POST", body });
     s.saved = true; s.savedId = res && res.id;
-    sessionsByRun.delete(s.run);
+    if (sessionsByRun.get(s.run) === s) sessionsByRun.delete(s.run);   // not a newer quiz begun while this one was saving
     if (!savedByRun.has(s.run)) savedByRun.set(s.run, []);
     savedByRun.get(s.run).push({ ...body, id: s.savedId });
     for (const w of new Set([v, view])) if (w && w.sessions && w.ctx.run === s.run) withSaved(s.run, w.sessions);

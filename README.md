@@ -145,9 +145,13 @@ Limits of the GUI:
 - **The page's own timing has been checked by reading, not by use.** The fixes for leaving
   a tab mid-load, cancelling an edit-lab upload, and saves that overlap were traced by hand;
   every tab renders, but nobody has clicked through those cases. A Notes save that
-  overlaps a pin or an edit-lab summary is merged rather than overwritten, except the last
-  save sent as the page closes: a pin made in another browser tab in that last second can
-  be lost.
+  overlaps a pin or an edit-lab summary is merged rather than overwritten. The last save,
+  sent as the page closes, is merged by the server: your text is kept whole, and a pin made
+  in another browser tab in that last second is kept too, at the end of the notes rather
+  than in its section. A browser sends at most 64 KiB that way: in notes near that size a
+  long line you had just deleted can come back at the end, and larger notes lose what was
+  typed in the last second before closing (the regular save runs 0.9 s after you stop
+  typing).
 - **Edit-lab results for custom regions saved before 2026-12-07** have older variant names
   and don't pool with new results for the same edit.
 - **Some parts that talk to Vision have been tested only against fakes**: `collect` from

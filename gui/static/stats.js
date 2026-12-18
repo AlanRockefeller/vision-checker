@@ -106,16 +106,22 @@ export function score(rows, { ci = true } = {}) {
   return { aRight, aN, bRight, bN, balanced, auc: v, ci: ci && v !== null ? aucCI(rows) : null, calls, n: aN + bN };
 }
 
-// The same counts with a lean threshold t instead of "more confidence": Vision calls B when
-// lean > t. At t = 0.5 this equals score()'s right counts (except records where neither name
-// is listed, which score() counts wrong for both and this counts as an A call). `calls` leaves
-// ties (p_a == p_b) out, as score() and the CLI do.
+// Vision's call at a lean threshold t: B when lean > t, else A. At t = 0.5 it is call(), the
+// "more confidence" rule, so a tie (equal confidence, including neither name listed) is no call
+// there; at any other threshold a tie has a lean of 0.5 like any record and falls on one side.
+export function callAt(r, t) {
+  return t === 0.5 ? call(r) : lean(r) > t ? "B" : "A";
+}
+
+// The same counts with a lean threshold t instead of "more confidence" (callAt). At t = 0.5
+// this is exactly score(): a tie is right for neither. `calls` leaves ties (p_a == p_b) out at
+// every threshold, as score() and the CLI do.
 export function scoreAt(rows, t) {
   let aRight = 0, aN = 0, bRight = 0, bN = 0;
   const calls = { A: { n: 0, right: 0 }, B: { n: 0, right: 0 } };
   for (const r of rows) {
     if (r.label !== "A" && r.label !== "B") continue;
-    const c = lean(r) > t ? "B" : "A";
+    const c = callAt(r, t);
     if (r.label === "A") { aN++; if (c === "A") aRight++; } else { bN++; if (c === "B") bRight++; }
     if (isTie(r)) continue;
     calls[c].n++;
@@ -156,4 +162,4 @@ export function pct(n, m, digits = 0) {
   return m ? `${((100 * n) / m).toFixed(digits)}%` : "n/a";
 }
 
-export default { lean, isRight, isTie, call, rng, auc, aucCI, score, scoreAt, bestThreshold, histogram, pct };
+export default { lean, isRight, isTie, call, callAt, rng, auc, aucCI, score, scoreAt, bestThreshold, histogram, pct };

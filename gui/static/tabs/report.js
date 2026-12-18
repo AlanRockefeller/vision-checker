@@ -1,7 +1,7 @@
 // Report: the interactive report.md. Every filter is in the URL; most numbers open the gallery.
 import { h, s, clear, epithet, short, leanWords, MONTHS, errorCard, labelMark, fmt2 } from "../ui.js";
 import * as F from "../filters.js";
-import { lean, isRight, isTie, call, score, scoreAt, bestThreshold, histogram } from "../stats.js";
+import { lean, isRight, isTie, callAt, score, scoreAt, bestThreshold, histogram } from "../stats.js";
 
 // The CLI's keyword lists (vision_checker.CONIFER / HARDWOOD), for highlighting the notes.
 const CONIFER = /\b(conifer\w*|pine|pinus|fir|abies|douglas|pseudotsuga|spruce|picea|hemlock|tsuga|redwood|sequoia|cedar|thuja|cypress|larch|juniper|softwood)\b/gi;
@@ -93,9 +93,11 @@ export default {
       const bm = F.monthsOf(params, "bm");
       if (bm.size) {
         const inb = rows.filter((r) => bm.has(r.month)), outb = rows.filter((r) => r.month && !bm.has(r.month));
-        lines.push({ title: `Within the ${B} months (${monthList(bm)})`, rows: inb, base: { ...F.toParams(f), months: [...bm].join(",") }, sub: true });
+        // drill-downs, not page filters: they pick these months out of the records scored above
+        // (a month filter and the observer filters stay as they are)
+        lines.push({ title: `Within the ${B} months (${monthList(bm)})`, rows: inb, base: { ...F.toParams(f), month: [...bm].join(",") }, sub: true });
         const other = [...Array(12).keys()].map((i) => i + 1).filter((m) => !bm.has(m));
-        lines.push({ title: "Within the other months", rows: outb, base: { ...F.toParams(f), months: other.join(",") }, sub: true });
+        lines.push({ title: "Within the other months", rows: outb, base: { ...F.toParams(f), month: other.join(",") }, sub: true });
       }
       const tbl = h("table", { class: "table" },
         h("tr", null, h("th", null, "Records"), h("th", { class: "num" }, `${A} right`), h("th", { class: "num" }, `${B} right`),
@@ -128,6 +130,8 @@ export default {
         onchange: (e) => setParams({ ...params, t: Number(e.target.value) === 0.5 ? null : e.target.value }) });
       const lbl = h("span", { class: "mono small" }, thLabel(t));
       const fp = F.toParams(F.pageOnly(F.parse(params)));
+      // the records behind a call count at this threshold, cut exactly as scoreAt cuts them
+      const called = (k) => (t === 0.5 ? { call: k } : { ...(k === "B" ? { gt: String(t) } : { le: String(t) }), tie: "0" });
       return h("div", { class: "card" }, h("h3", null, "What a call is worth"),
         h("p", null, `When Vision leans `, h("span", { class: "sp-a" }, A), ` (gives it more confidence), the record is ${A} `,
           n(`${c("A", sc).right} of ${c("A", sc).n}`, { call: "A" }), ` times (${pctN(c("A", sc).right, c("A", sc).n)}); when it leans `, h("span", { class: "sp-b" }, B),
@@ -138,8 +142,8 @@ export default {
           best ? h("button", { class: "btn small", title: "the threshold with the best balanced accuracy on these same records: optimistic, not a rule to use",
             onclick: () => setParams({ ...params, t: String(best.t) }) }, `use the tuned one (${Math.round(100 * best.t)}%)`) : null),
         h("p", { class: "small" }, `At ${Math.round(100 * t)}%: ${A} calls right `,
-          n(`${c("A", at).right} of ${c("A", at).n}`, { l1: String(t + 1e-9), l0: null, tie: "0" }, null, fp), ` (${pctN(c("A", at).right, c("A", at).n)}), ${B} calls right `,
-          n(`${c("B", at).right} of ${c("B", at).n}`, { l0: String(t + 1e-9), l1: null, tie: "0" }, null, fp), ` (${pctN(c("B", at).right, c("B", at).n)}); `,
+          n(`${c("A", at).right} of ${c("A", at).n}`, called("A"), null, fp), ` (${pctN(c("A", at).right, c("A", at).n)}), ${B} calls right `,
+          n(`${c("B", at).right} of ${c("B", at).n}`, called("B"), null, fp), ` (${pctN(c("B", at).right, c("B", at).n)}); `,
           `${A} right ${at.aRight}/${at.aN}, ${B} right ${at.bRight}/${at.bN}, balanced ${at.balanced === null ? "n/a" : pctN(at.balanced, 1)}.`),
         best ? h("p", { class: "warn small" }, `Tuned on these same records (optimistic): the best threshold here is ${Math.round(100 * best.t)}% ${B}, `,
           `balanced ${pctN(best.balanced, 1)} against ${sc.balanced === null ? "n/a" : pctN(sc.balanced, 1)} at “more confidence”. A threshold chosen on the records it is scored on always looks better than it will on new finds.`) : null);
@@ -218,7 +222,7 @@ export default {
         const dated = rows.filter((r) => r.month);
         const seasonCall = (r) => (bm.has(r.month) ? "B" : "A");
         const t = thr();
-        const visCall = (r) => (t === 0.5 ? call(r) : lean(r) > t ? "B" : "A");   // a tie is no call at 50%
+        const visCall = (r) => callAt(r, t);   // a tie is no call at 50%
         const a = dated.filter((r) => r.label === "A"), b = dated.filter((r) => r.label === "B");
         const ra = a.filter((r) => seasonCall(r) === "A").length, rb = b.filter((r) => seasonCall(r) === "B").length;
         const va = a.filter((r) => visCall(r) === "A").length, vb = b.filter((r) => visCall(r) === "B").length;
