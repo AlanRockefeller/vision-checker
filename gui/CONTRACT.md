@@ -373,7 +373,8 @@ first) or the page's very text is taken as saved, not rebased. The keepalive sav
 the page can't answer a 409, so it sends `merge: true` with `gone`: the lines of the last
 saved text, of a save still out and of earlier closing saves that the page's text no longer
 has. The server keeps the page's text and adds at the end what was put in notes.md
-meanwhile. Sending those lines and not the texts keeps the body near the size of the notes
+meanwhile. It compares lines by their text, so an added line that repeats one the page
+already has (or dropped) is not added again. Sending those lines and not the texts keeps the body near the size of the notes
 (a keepalive request carries 64 KiB at most). Over 60,000 bytes the longest `gone` lines are
 left out until the body fits, never `merge`: such a line, one the user had deleted, comes
 back at the end of the notes, and nobody else's line is lost. Notes whose text alone is over

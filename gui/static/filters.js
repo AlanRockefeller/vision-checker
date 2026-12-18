@@ -47,7 +47,7 @@ export function pageOnly(f) {
 }
 
 export function monthsOf(f, key = "months") {
-  return new Set((f[key] || "").split(",").map(Number).filter((m) => m >= 1 && m <= 12));
+  return new Set((f[key] || "").split(",").map(Number).filter((m) => Number.isInteger(m) && m >= 1 && m <= 12));
 }
 
 function basePass(r, f) {

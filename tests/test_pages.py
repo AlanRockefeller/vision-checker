@@ -222,6 +222,21 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(out["older"]["text"].count("mi"), 1)
         self.assertIn("- pin", out["older"]["text"])
 
+    def test_a_month_that_is_not_one_is_ignored_not_an_error(self):
+        # a hand-edited link: month=1.5 once made the gallery's filter chips throw
+        out = self.js("""
+            import { parse, apply, describe } from "./static/filters.js";
+            const rows = [1, 2, 6].map((m, i) => ({ key: "inat_" + i, label: "A", reference: true, p_a: 0.6, p_b: 0.2, month: m }));
+            const q = (s) => parse(Object.fromEntries(new URLSearchParams(s)));
+            const keys = (s) => apply(rows, q(s)).map((r) => r.month);
+            const chip = (s) => describe(q(s), ["Pluteus cervinus", "Pluteus hongoi"]).map((c) => c.text);
+            console.log(JSON.stringify({ frac: keys("month=1.5"), mixed: keys("month=1.5,2,x,13"), chip: chip("month=1.5"), chips: chip("month=1.5,2&months=6.5,6") }));
+        """)
+        self.assertEqual(out["frac"], [])
+        self.assertEqual(out["mixed"], [2])
+        self.assertEqual(out["chip"], ["found in no month"])
+        self.assertEqual(out["chips"], ["Jun", "found in Feb"])
+
     def test_tags_saved_while_the_views_tab_loads_stay_on_its_snapshot(self):
         out = self.js("""
             import { overlay } from "./static/tabs/views.js";
